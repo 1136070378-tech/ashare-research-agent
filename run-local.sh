@@ -63,10 +63,13 @@ export FINROBOT_DEEPSEEK_KEY
 echo "✓ DeepSeek 密钥已加载（${FINROBOT_DEEPSEEK_KEY:0:6}…${FINROBOT_DEEPSEEK_KEY: -4}）"
 
 # ── 5. 访问口令 ──────────────────────────────────────────────────────────
+# 不提供任何固定默认值：写死的口令等于没有口令。
+# 未显式传入时随机生成一个，仅本次进程有效，用完即弃。
 if [ -z "${FINROBOT_ACCESS_CODE:-}" ]; then
-  # 本地试跑用固定口令，方便反复测试；正式部署请换成自己的。
-  export FINROBOT_ACCESS_CODE="finrobot-local"
-  echo "✓ 访问口令（本地试跑）: finrobot-local"
+  FINROBOT_ACCESS_CODE=$(python -c 'import secrets;print(secrets.token_urlsafe(16))')
+  export FINROBOT_ACCESS_CODE
+  echo "✓ 访问口令（本次随机生成）: $FINROBOT_ACCESS_CODE"
+  echo "  口令每次启动都会变，仅本机本次有效。"
 else
   echo "✓ 访问口令: 已从环境变量读取"
 fi
