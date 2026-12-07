@@ -443,6 +443,7 @@ class SqliteArtifactStore:
         include_archived: bool = False,
         limit: int = 100,
         tickers: set[str] | None = None,
+        offset: int = 0,
     ) -> list[ArtifactSummary]:
         """List artifact summaries, newest first, capped at ``limit``.
 
@@ -476,8 +477,11 @@ class SqliteArtifactStore:
         if not include_archived:
             where.append("archived = 0")
         clause = ("WHERE " + " AND ".join(where)) if where else ""
-        sql = f"SELECT {_SUMMARY_COLUMNS} FROM artifacts {clause} ORDER BY created_at DESC LIMIT ?"
-        params.append(limit)
+        sql = (
+            f"SELECT {_SUMMARY_COLUMNS} FROM artifacts {clause} "
+            "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+        )
+        params.extend((limit, offset))
         async with conn.execute(sql, params) as cur:
             rows = await cur.fetchall()
         return [_row_to_summary(tuple(r)) for r in rows]

@@ -14,6 +14,7 @@ separately. One module, one set of constants.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -72,7 +73,7 @@ def default_skills_dir() -> str:
     return str(bundle_resource_root() / "skills")
 
 
-FINROBOT_HOME: Path = _home() / ".finrobot"
+FINROBOT_HOME: Path = Path(os.environ.get("FINROBOT_HOME") or _home() / ".finrobot").expanduser()
 ARTIFACTS_DB: Path = FINROBOT_HOME / "artifacts.db"
 QUOTES_DB: Path = FINROBOT_HOME / "quotes.db"
 DATA_CACHE_DB: Path = FINROBOT_HOME / "data_cache.db"

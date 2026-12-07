@@ -18,6 +18,7 @@ class DataType(StrEnum):
     # to yfinance fast_info.last_price / FMP /quote and returns just {"price"}.
     QUOTE = "quote"
     NEWS = "news"
+    MARKET_ANNOUNCEMENTS = "market_announcements"  # A-share exchange disclosures
     EARNINGS = "earnings"
     # FILINGS retained as alias to FILINGS_10K (2026-05 EdgarTools migration).
     # Cache layer treats both keys as the same slot (verified in
@@ -70,8 +71,9 @@ class DataType(StrEnum):
     # one-true forward EPS / EBITDA / FCF leaf (compute/forward_estimates.py) so
     # the Football Field forward-multiple rows stop degrading to trailing.
     FORWARD_ESTIMATES = "forward_estimates"
-    # Raw peer-candidate pool for deterministic comps selection (FMP-only:
-    # /v4/stock_peers + /v3/stock-screener + /v3/quote batch). The provider
+    A_SHARE_EPS_CONSENSUS = "a_share_eps_consensus"  # public report reference in CNY
+    # Raw peer-candidate pool for deterministic comps selection (FMP and EastMoney). FMP uses
+    # /v4/stock_peers + /v3/stock-screener + /v3/quote batch. The provider
     # ships RAW lists/quotes; tiering / NM-filter / size ranking live in the
     # pure operator compute/operators/peer_screen.py (ADR-0014). Replaces the
     # retired LLM peer selection whose run-to-run nondeterminism swung the

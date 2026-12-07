@@ -27,14 +27,15 @@ def classify_provider_error(exc: BaseException) -> tuple[str, str]:
     import httpx
     from pydantic_ai.exceptions import ModelHTTPError
 
-    detail = str(exc)[:200] or type(exc).__name__
+    detail = type(exc).__name__
     if isinstance(exc, ModelHTTPError):
+        detail = f"HTTP {exc.status_code}"
         if exc.status_code in (401, 403):
             return "auth", detail
         if exc.status_code == 404:
             return "not_found", detail
         return "http", detail
-    if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+    if isinstance(exc, (httpx.TransportError, TimeoutError)):
         return "connect", detail
     low = str(exc).lower()
     if any(s in low for s in ("api key", "api_key", "unauthorized", "authentication")):
@@ -52,11 +53,14 @@ async def probe_model(
     from pydantic_ai.messages import ModelRequest, UserPromptPart
 
     try:
-        model = settings.create_model(f"{provider_id}:{model_id}")
-        await model_request(
-            model,
-            [ModelRequest(parts=[UserPromptPart(content="ping")])],
-            model_settings={"max_tokens": 8},
+        model = settings.create_model(f"{provider_id}:{model_id}", request_retries=0)
+        await asyncio.wait_for(
+            model_request(
+                model,
+                [ModelRequest(parts=[UserPromptPart(content="ping")])],
+                model_settings={"max_tokens": 8},
+            ),
+            timeout=20,
         )
     except (asyncio.CancelledError, KeyboardInterrupt, SystemExit):
         raise  # never swallow control-flow / shutdown signals (red-line N2)
@@ -77,14 +81,16 @@ class LlmProbeGate:
     """
 
     def __init__(self) -> None:
-        self._verified: set[tuple[str, str]] = set()
+        self._verified: set[tuple[str, str, str, str]] = set()
         self._lock = asyncio.Lock()
 
     @staticmethod
-    def _fingerprint(settings: FinRobotSettings) -> tuple[str, str]:
+    def _fingerprint(settings: FinRobotSettings) -> tuple[str, str, str, str]:
         name = settings.model_name.strip()
         provider_id = name.partition(":")[0]
-        return (name, settings.provider_key(provider_id) or "")
+        provider = settings.provider_by_id(provider_id)
+        return (name, provider.kind if provider else "", (provider.base_url or "") if provider else "",
+                settings.provider_key(provider_id) or "")
 
     def mark_verified(self, settings: FinRobotSettings, provider_id: str, model_id: str) -> None:
         """Seed the cache from an external successful probe (Settings auto-test).

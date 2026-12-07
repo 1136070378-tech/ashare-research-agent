@@ -58,6 +58,7 @@ class ArtifactStore:
         include_archived: bool = False,
         limit: int = 100,
         tickers: set[str] | None = None,
+        offset: int = 0,
     ) -> list[ArtifactSummary]:
         return await self._impl.list_by_ticker(
             ticker=ticker,
@@ -65,6 +66,7 @@ class ArtifactStore:
             include_archived=include_archived,
             limit=limit,
             tickers=tickers,
+            offset=offset,
         )
 
     async def count(

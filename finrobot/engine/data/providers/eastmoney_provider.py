@@ -34,7 +34,7 @@ import asyncio
 import json
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -59,6 +59,7 @@ _SUPPORTED = [
     DataType.PRICE_RANGE,
     DataType.FINANCIALS,
     DataType.NEWS,
+    DataType.MARKET_ANNOUNCEMENTS,
     DataType.PROFILE,
     DataType.PEER_CANDIDATES,
     DataType.FORWARD_ESTIMATES,
@@ -126,6 +127,12 @@ def parse_a_share(raw: str) -> dict[str, Any] | None:
         "suffix": suffix,
         "exchange": {"SS": "SSE", "SZ": "SZSE", "BJ": "BSE"}[suffix],
     }
+
+
+def _eastmoney_secucode(info: dict[str, Any]) -> str:
+    """F10 SECUCODE uses .SH; keep .SS for engine/yfinance identifiers."""
+    suffix = "SH" if info["suffix"] == "SS" else info["suffix"]
+    return f"{info['code']}.{suffix}"
 
 
 def ticker_variants(info: dict[str, Any]) -> list[str]:
@@ -205,6 +212,12 @@ class EastMoneyProvider(DataProvider):
             return await self._fetch_financials(info)
         if dt == DataType.NEWS:
             return await self._fetch_news(info, limit=int(kwargs.get("limit", 10)))
+        if dt == DataType.MARKET_ANNOUNCEMENTS:
+            records = await self.fetch_filings(info, limit=int(kwargs.get("limit", 10)))
+            return DataResult(
+                data={"announcements": records}, provider=self.name, ticker=info["ticker"],
+                data_type=dt, timestamp=datetime.now(tz=timezone.utc),
+            )
         if dt == DataType.PROFILE:
             return await self._fetch_profile(info)
         if dt == DataType.PEER_CANDIDATES:
@@ -268,7 +281,9 @@ class EastMoneyProvider(DataProvider):
             f"东财请求失败 {url}: {type(last_exc).__name__}: {last_exc}"
         ) from last_exc
 
-    async def _datacenter(self, report: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    async def _datacenter(
+        self, report: str, params: dict[str, Any], *, strict: bool = False
+    ) -> list[dict[str, Any]]:
         """datacenter 系列接口的统一取数。
 
         响应形如 ``{"result": {"data": [...]}}``；``data`` 为空表示无数据
@@ -286,8 +301,39 @@ class EastMoneyProvider(DataProvider):
                 **params,
             },
         )
+        if strict:
+            if not isinstance(payload, dict):
+                raise ProviderError("东财证券查询返回了无法识别的数据。")
+            if payload.get("success") is False:
+                message = str(payload.get("message") or "")
+                if any(text in message for text in ("暂无数据", "无数据", "没有相关数据", "no data")):
+                    return []
+                raise ProviderError("东财证券查询返回业务错误。")
+            result = payload.get("result")
+            if not isinstance(result, dict) or not isinstance(result.get("data"), list):
+                raise ProviderError("东财证券查询缺少有效的数据字段。")
         result = payload.get("result") or {}
         return list(result.get("data") or [])
+
+    async def lookup_security(self, info: dict[str, Any]) -> str | None:
+        """Validate a code and exchange against the security's valuation snapshot."""
+        rows = await self._datacenter(
+            "RPT_VALUEANALYSIS_DET",
+            {"filter": f'(SECURITY_CODE="{info["code"]}")', "pageSize": 1,
+             "sortColumns": "TRADE_DATE", "sortTypes": -1},
+            strict=True,
+        )
+        if not rows:
+            return None
+        row = rows[0]
+        if not isinstance(row, dict) or not row.get("SECURITY_NAME_ABBR"):
+            raise ProviderError("东财证券快照缺少公司名称。")
+        if row.get("SECURITY_CODE") and row["SECURITY_CODE"] != info["code"]:
+            raise ProviderError("东财证券快照的代码不匹配。")
+        actual = parse_a_share(str(row.get("SECUCODE") or info["code"]))
+        if not actual or actual["ticker"] != info["ticker"]:
+            return None
+        return str(row["SECURITY_NAME_ABBR"])
 
     # ── 取数：行情 ────────────────────────────────────────────────────────
     async def _kline(self, info: dict[str, Any], *, limit: int = 260) -> list[dict[str, Any]]:
@@ -610,7 +656,7 @@ class EastMoneyProvider(DataProvider):
         return await self._datacenter(
             "RPT_F10_FINANCE_MAINFINADATA",
             {
-                "filter": f'(SECUCODE="{_em_secucode(info)}")(REPORT_TYPE="年报")',
+                "filter": f'(SECUCODE="{_eastmoney_secucode(info)}")(REPORT_TYPE="年报")',
                 "pageSize": page_size,
                 "sortColumns": "REPORT_DATE",
                 "sortTypes": -1,
@@ -624,7 +670,7 @@ class EastMoneyProvider(DataProvider):
         return await self._datacenter(
             f"RPT_F10_FINANCE_{report}",
             {
-                "filter": f'(SECUCODE="{_em_secucode(info)}")(REPORT_TYPE="年报")',
+                "filter": f'(SECUCODE="{_eastmoney_secucode(info)}")(REPORT_TYPE="年报")',
                 "pageSize": page_size,
                 "sortColumns": "REPORT_DATE",
                 "sortTypes": -1,
@@ -690,6 +736,7 @@ class EastMoneyProvider(DataProvider):
             # 兼容引擎契约与本 provider 自己的命名。
             "financial_currency": "CNY",
             "reporting_currency": "CNY",
+            "financial_currency": "CNY",
             "quote_currency": "CNY",
             "revenue": revenue,
             "net_income": net_income,
@@ -699,12 +746,15 @@ class EastMoneyProvider(DataProvider):
             "operating_margin": _pct(_pick(main_a, "YYLRL")),
             "net_margin": _pct(_pick(main_a, "JLRL")),
             "market_cap": val.get("market_cap") if isinstance(val, dict) else None,
-            "shares_outstanding": _shares_outstanding(val),            "pe_ratio": pe,
+            "shares_outstanding": _shares_outstanding(val),
+            "pe_ratio": pe,
             "pb_ratio": val.get("pb_ratio") if isinstance(val, dict) else None,
             "total_debt": _sum_fields(bal_a, "SHORT_LOAN", "LONG_LOAN", "BOND_PAYABLE", "NONCURRENT_LIAB_1YEAR"),
             "total_cash": _pick(bal_a, "MONETARYFUNDS"),
             "total_assets": _pick(bal_a, "TOTAL_ASSETS"),
             "total_equity": _pick(bal_a, "TOTAL_EQUITY"),
+            "preferred_stock": _pick(bal_a, "PREFERRED_SHARES"),
+            "noncontrolling_interest": _pick(bal_a, "MINORITY_EQUITY"),
             "depreciation_amortization": _pick(cf_a, "FA_IR_DEPR"),
             "operating_cash_flow": _pick(cf_a, "NETCASH_OPERATE"),
             "capital_expenditure": _pick(cf_a, "CONSTRUCT_LONG_ASSET"),
@@ -716,6 +766,8 @@ class EastMoneyProvider(DataProvider):
             "trailing_eps": _pick(main_a, "EPSJB"),
             "return_on_equity": _pct(_pick(main_a, "ROEJQ")),
             "report_date": _report_date(main_a, inc_a),
+            "date": _report_date(main_a, inc_a),
+            "period_basis": "annual",
             "source_provider": self.name,
         }
         return DataResult(
@@ -848,7 +900,7 @@ class EastMoneyProvider(DataProvider):
     async def _fetch_forward_estimates(self, info: dict[str, Any]) -> DataResult:
         """前瞻盈利预测。
 
-        东财的机构一致预期需要付费接口，这里**不提供**。如实返回空结构 +
+        此 provider 未接入用于现有估值流程的预测源。如实返回空结构 +
         warning，让引擎走「前瞻预测缺失」降级，绝不用 TTM 数据冒充 forward。
         """
         return DataResult(
@@ -862,7 +914,7 @@ class EastMoneyProvider(DataProvider):
             ticker=info["ticker"],
             data_type=DataType.FORWARD_ESTIMATES,
             timestamp=datetime.now(tz=timezone.utc),
-            warnings=["东方财富一致预期需付费接口，本 provider 未提供前瞻预测（未用 TTM 冒充）"],
+            warnings=["当前 A 股估值数据源未提供前瞻财务预测。"],
         )
 
     async def _fetch_dividends(self, info: dict[str, Any]) -> DataResult:
@@ -870,7 +922,7 @@ class EastMoneyProvider(DataProvider):
         try:
             rows = await self._datacenter(
                 "RPT_F10_DIVIDEND",
-                {"filter": f'(SECUCODE="{_em_secucode(info)}")', "pageSize": 20, "sortColumns": "REPORT_DATE", "sortTypes": -1},
+                {"filter": f'(SECUCODE="{_eastmoney_secucode(info)}")', "pageSize": 20, "sortColumns": "REPORT_DATE", "sortTypes": -1},
             )
         except ProviderError as exc:
             rows = []
@@ -911,21 +963,14 @@ class EastMoneyProvider(DataProvider):
                 }
             },
         }
-        try:
-            payload = await self._get_json(
-                "https://search-api-web.eastmoney.com/search/jsonp",
-                {"cb": "cb", "param": json.dumps(param, ensure_ascii=False)},
-            )
-        except ProviderError as exc:
-            return DataResult(
-                data={"ticker": info["ticker"], "articles": [], "news_items": []},
-                provider=self.name,
-                ticker=info["ticker"],
-                data_type=DataType.NEWS,
-                timestamp=datetime.now(tz=timezone.utc),
-                warnings=[f"新闻接口不可用：{exc}"],
-            )
-        raw = ((payload or {}).get("result") or {}).get("cmsArticleWebOld") or []
+        payload = await self._get_json(
+            "https://search-api-web.eastmoney.com/search/jsonp",
+            {"cb": "cb", "param": json.dumps(param, ensure_ascii=False)},
+        )
+        result = payload.get("result") if isinstance(payload, dict) else None
+        raw = result.get("cmsArticleWebOld") if isinstance(result, dict) else None
+        if not isinstance(raw, list):
+            raise ProviderError("EastMoney news search returned no valid article list.")
         # 引擎侧 parse_raw_news 读取 data["news_items"]，字段名为
         # title / source / published / url；这里必须按该契约产出，否则新闻会被
         # parse_raw_news 静默丢弃（下游催化剂、新闻模块都拿不到数据）。
@@ -933,12 +978,15 @@ class EastMoneyProvider(DataProvider):
         articles: list[dict[str, Any]] = []
         news_items: list[dict[str, Any]] = []
         for a in raw[:limit]:
-            title = _strip_tags(a.get("title") or "")
+            if not isinstance(a, dict):
+                continue
+            title = _strip_tags(str(a.get("title") or ""))
             if not title:
                 continue
             publisher = a.get("mediaName") or ""
             link = a.get("url") or ""
-            date = str(a.get("date") or "")[:10]
+            published = _published_at(a.get("date"))
+            date = published[:10]
             articles.append(
                 {
                     "title": title,
@@ -952,7 +1000,7 @@ class EastMoneyProvider(DataProvider):
                 {
                     "title": title,
                     "source": publisher,
-                    "published": f"{date}T00:00:00+00:00" if date else "",
+                    "published": published,
                     "url": link,
                     "summary": _strip_tags(a.get("content") or "")[:300],
                 }
@@ -972,53 +1020,47 @@ class EastMoneyProvider(DataProvider):
         )
 
     async def fetch_filings(self, info: dict[str, Any], *, limit: int = 10) -> list[dict[str, Any]]:
-        """交易所/巨潮监管公告（A 股对应 SEC 披露的等价物）。
-
-        单独方法而非 DataType.FILINGS：后者在引擎里绑定 10-K/10-Q/8-K 语义与
-        EDGAR 解析，A 股公告结构不同，混进去会污染下游解析。
-        """
-        try:
-            payload = await self._get_json(
-                "https://np-anotice-stock.eastmoney.com/api/security/ann",
-                {
-                    "page_size": max(limit, 10),
-                    "page_index": 1,
-                    "ann_type": "A",
-                    "client_source": "web",
-                    "stock_list": info["code"],
-                    "f_node": 0,
-                    "s_node": 0,
-                },
-            )
-        except ProviderError as exc:
-            logger.warning("公告接口不可用: %s", exc)
-            return []
-        out: list[dict[str, Any]] = []
-        for a in ((payload or {}).get("data") or {}).get("list") or []:
-            title = a.get("title") or ""
-            art = a.get("art_code") or ""
-            # 公告类型在嵌套的 columns[0].column_name 里，**不是**顶层字段
-            # （实测顶层 column_name 为 None）。取不到就留空，由下游按标题兜底。
-            cols = a.get("columns") or []
-            ann_type = ""
-            if cols and isinstance(cols[0], dict):
-                ann_type = cols[0].get("column_name") or ""
-            out.append(
-                {
-                    "title": title,
-                    "type": ann_type,
-                    "notice_date": str(a.get("notice_date") or "")[:10],
-                    "link": f"https://data.eastmoney.com/notices/detail/{info['code']}/{art}.html" if art else "",
-                }
-            )
-            if len(out) >= limit:
+        """Read exchange disclosures without routing them through the SEC schema."""
+        payload = await self._get_json(
+            "https://np-anotice-stock.eastmoney.com/api/security/ann",
+            {
+                "page_size": max(limit, 10),
+                "page_index": 1,
+                "ann_type": "A",
+                "client_source": "web",
+                "stock_list": info["code"],
+                "f_node": 0,
+                "s_node": 0,
+            },
+        )
+        data = payload.get("data") if isinstance(payload, dict) else None
+        rows = data.get("list") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            raise ProviderError("EastMoney announcements returned no valid disclosure list.")
+        records: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, dict) or not row.get("title") or not row.get("art_code"):
+                continue
+            columns = row.get("columns") or []
+            category = next((col.get("column_name") for col in columns
+                             if isinstance(col, dict) and col.get("column_name")), "")
+            article_id = str(row["art_code"])
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", article_id):
+                continue
+            records.append({
+                "title": _strip_tags(str(row["title"])),
+                "type": category,
+                "notice_date": _published_at(row.get("notice_date"))[:10],
+                "link": f"https://data.eastmoney.com/notices/detail/{info['code']}/{article_id}.html",
+            })
+            if len(records) >= limit:
                 break
-        return out
+        return records
 
     async def _fetch_profile(self, info: dict[str, Any]) -> DataResult:
         rows = await self._datacenter(
             "RPT_F10_CORP_BASICINFO",
-            {"filter": f'(SECUCODE="{_em_secucode(info)}")', "pageSize": 1},
+            {"filter": f'(SECUCODE="{_eastmoney_secucode(info)}")', "pageSize": 1},
         )
         r = rows[0] if rows else {}
         val = await self._valuation(info)
@@ -1063,110 +1105,46 @@ class EastMoneyProvider(DataProvider):
                 "sortColumns": "TOTAL_MARKET_CAP",
                 "sortTypes": -1,
             },
+            strict=True,
         )
 
     async def _fetch_peer_candidates(self, info: dict[str, Any]) -> DataResult:
-        """同业可比候选池。
-
-        结构对齐 ``compute/operators/peer_screen.py`` 的 ``screen_peers``：
-        ``profile`` / ``quotes`` / ``active`` / ``names`` / ``industry_screen`` /
-        ``stock_peers`` / ``sector_screen``。
-
-        筛选规则（确定性、可复核）：同 BOARD_NAME、PE_TTM>0（亏损同行无法进
-        倍数法）、市值在目标 1/20~20 倍内，按市值对数距离取前 N。
-        """
+        """Supply same-industry quotes in the shared peer screen's raw schema."""
         target = await self._valuation(info)
-        board = target.get("industry")
+        board, trade_date = target.get("industry"), target.get("trade_date")
         target_mcap = target.get("market_cap")
-        if not board or not target_mcap:
-            return DataResult(
-                data={"profile": {}, "quotes": {}, "active": [], "names": {}, "industry_screen": [], "stock_peers": [], "sector_screen": []},
-                provider=self.name,
-                ticker=info["ticker"],
-                data_type=DataType.PEER_CANDIDATES,
-                timestamp=datetime.now(tz=timezone.utc),
-                warnings=["无法确定目标所属行业或市值，同业候选为空"],
-            )
-
-        snapshot = await self._industry_snapshot(board, str(target.get("trade_date") or ""))
-        peers: list[dict[str, Any]] = []
-        for r in snapshot:
-            if r.get("BOARD_NAME") != board:
-                continue
-            code = r.get("SECURITY_CODE")
-            if not code or code == info["code"]:
-                continue
-            pe = _f(r.get("PE_TTM"))
-            mcap = _f(r.get("TOTAL_MARKET_CAP"))
-            if pe is None or pe <= 0 or mcap is None or mcap <= 0:
-                continue
-            ratio = mcap / target_mcap
-            if not (1 / 20 <= ratio <= 20):
-                continue
-            peers.append(
-                {
-                    "ticker": f"{code}.{_suffix_for(code)}",
-                    "code": code,
-                    "name": r.get("SECURITY_NAME_ABBR") or "",
-                    "pe_ttm": pe,
-                    "pb_mrq": _f(r.get("PB_MRQ")),
-                    "market_cap": mcap,
-                    "distance": abs(_log(ratio)),
-                }
-            )
-        peers.sort(key=lambda p: p["distance"])
-        peers = peers[:6]
-
-        # ``screen_peers`` parses quotes as ``market_cap`` / ``pe`` (NOT FMP's
-        # camelCase ``marketCap`` / ``peRatioTTM``): a missing key reads as 0.0,
-        # which fails the market-cap band gate and silently drops every peer —
-        # the pool reports "0 firms" with no drop counters to explain it.
-        # ``price`` stays None: this provider never fetched a quote for the peer,
-        # and inventing one would mis-state the comps table.
-        quotes = {
-            p["ticker"]: {
-                "price": None,
-                "market_cap": p["market_cap"],
-                "pe": p["pe_ttm"],
-                "pb": p["pb_mrq"],
-                # camelCase aliases kept for any consumer reading the FMP shape.
-                "marketCap": p["market_cap"],
-                "peRatioTTM": p["pe_ttm"],
-                "priceToBookRatioTTM": p["pb_mrq"],
-            }
-            for p in peers
-        }
-        names = {p["ticker"]: p["name"] for p in peers}
-        active = [p["ticker"] for p in peers]
-        industry_screen = [p["ticker"] for p in peers]
-        # ``screen_peers`` builds its candidate pool from stock_peers +
-        # sector_screen + industry_screen, and each tier must be a list of TICKER
-        # STRINGS — it does ``str(s).upper()`` on every element and then requires
-        # the result to be a key of ``quotes``. Handing it dicts makes every
-        # element stringify to "{'ticker': ...}", which matches no quote, so the
-        # pool comes back empty and comps degrades with "pool empty" even though
-        # the screen above already found eligible peers. Names / mcap stay
-        # available via the top-level ``names`` and ``quotes`` maps.
-        stock_peers = [p["ticker"] for p in peers]
-        sector_screen = [p["ticker"] for p in peers]
-        warnings: list[str] = []
-        if not peers:
-            warnings.append(f"行业「{board}」内未筛到 PE 为正且市值相近的 A 股同行")
+        quotes: dict[str, dict[str, float | None]] = {}
+        names: dict[str, str] = {}
+        if board and trade_date and target_mcap and target_mcap > 0:
+            for row in await self._industry_snapshot(board, str(trade_date)):
+                code = str(row.get("SECURITY_CODE") or "")
+                if (row.get("BOARD_NAME") != board or code == info["code"]
+                        or not re.fullmatch(r"[0-9]{6}", code)):
+                    continue
+                ticker = f"{code}.{_suffix_for(code)}"
+                market_cap = _f(row.get("TOTAL_MARKET_CAP"))
+                if market_cap is None or market_cap <= 0:
+                    continue
+                quotes[ticker] = {"market_cap": market_cap, "pe": _f(row.get("PE_TTM"))}
+                names[ticker] = str(row.get("SECURITY_NAME_ABBR") or "")
         return DataResult(
             data={
-                "profile": {"ticker": info["ticker"], "industry": board, "market_cap": target_mcap},
+                "profile": {
+                    "ticker": info["ticker"], "industry": board, "market_cap": target_mcap,
+                    "company_name": target.get("company_name"),
+                    "trade_date": trade_date,
+                },
                 "quotes": quotes,
-                "active": active,
                 "names": names,
-                "industry_screen": industry_screen,
-                "stock_peers": stock_peers,
-                "sector_screen": sector_screen,
+                "industry_screen": list(quotes),
+                "stock_peers": [],
+                "sector_screen": [],
             },
             provider=self.name,
             ticker=info["ticker"],
             data_type=DataType.PEER_CANDIDATES,
             timestamp=datetime.now(tz=timezone.utc),
-            warnings=warnings,
+            warnings=[] if quotes else ["EastMoney returned no same-industry quotes with usable market caps."],
         )
 
 
@@ -1253,25 +1231,14 @@ def _suffix_for(code: str) -> str:
     return "SZ"
 
 
-def _em_secucode(info: dict[str, Any]) -> str:
-    """东财 datacenter 的 ``SECUCODE`` 写法。
-
-    引擎内部把沪市记作 ``600519.SS``（yfinance 惯例），但**东财只认 ``.SH``**：
-    实测 ``SECUCODE="600519.SS"`` 返回 0 行，``"600519.SH"`` 返回 2 行。深市
-    ``.SZ`` 与北交所 ``.BJ`` 两边一致。
-
-    这个差异此前让所有沪市标的的三大报表与主要指标静默返回空 —— 财报字段全是
-    None，估值降级到「无数据」，而日志里没有任何报错（datacenter 对空结果返回
-    HTTP 200）。修掉它之后沪市的财务与历史分位才真正可用。
-    """
-    em_suffix = {"SS": "SH"}.get(info["suffix"], info["suffix"])
-    return f"{info['code']}.{em_suffix}"
-
-
-def _log(x: float) -> float:
-    import math
-
-    return math.log(x) if x > 0 else 0.0
+def _published_at(value: object) -> str:
+    try:
+        stamp = datetime.fromisoformat(str(value))
+    except ValueError:
+        return ""
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone(timedelta(hours=8)))
+    return stamp.isoformat()
 
 
 def _strip_tags(s: str) -> str:

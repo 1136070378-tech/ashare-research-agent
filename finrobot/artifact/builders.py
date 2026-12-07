@@ -338,7 +338,10 @@ def _attach_numeric_audit(
     )
     audit = audit_artifact(fin_snapshot)
     audit_payload = audit.model_dump(mode="json")
-    capability_warnings, downgrades_status = _data_capability_warnings(deps, ticker)
+    if getattr(fin_snapshot, "data_source", None) == "eastmoney":
+        capability_warnings, downgrades_status = [], False
+    else:
+        capability_warnings, downgrades_status = _data_capability_warnings(deps, ticker)
     if capability_warnings:
         # 只有真正降低数据可信度时才降级为 ``caveated``（可能扣下目标价）。
         # A 股的口径说明是制度性边界而非质量缺陷，只展示、不降级。
@@ -1101,6 +1104,10 @@ def build_equity_research_artifact(
     structured_out: dict[str, Any] = {}
     for key in (
         "sec_filings",
+        "market_announcements",
+        "a_share_news",
+        "a_share_peer_candidates",
+        "a_share_eps_consensus",
         "xbrl_facts_snapshot",
         "financial_modeling",
         "peer_analysis",
@@ -1284,6 +1291,7 @@ def build_equity_research_artifact(
             structured=structured_out,
             llm_narrative=llm_narrative,
             summary_text=summary_text,
+            report_markdown=result.steps.get("report"),
             warnings=_collect_warnings(result) + audit_warnings + narrative_fallback_warnings,
         ),
         meta=ArtifactMeta(

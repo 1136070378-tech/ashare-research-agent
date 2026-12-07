@@ -1074,6 +1074,8 @@ class CatalystAnalysis(BaseModel):
     events: list[CatalystEvent]
     overall_sentiment: Literal["bullish", "bearish", "neutral"]
     key_catalysts: list[str]
+    market_sources_checked: bool = False
+    items_reviewed: int | None = Field(default=None, ge=0)
     # P6 additions
     net_sentiment: float = Field(
         default=0.0,

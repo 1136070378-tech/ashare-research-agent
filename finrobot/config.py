@@ -113,14 +113,16 @@ class ProviderConfig(BaseModel):
     models: list[str] = Field(default_factory=list)
 
 
-# Built-in providers shipped with FinRobot. Kept deliberately to the two majors
-# (Anthropic + OpenAI); anything else (DeepSeek / Moonshot / Qwen / OpenRouter /
-# a local vLLM) the user wires up as a custom OpenAI-compatible provider. These
-# are code-owned and NOT persisted to settings.json — only ``custom_providers`` are.
+# Built-in presets. A pre-existing custom DeepSeek entry keeps its own endpoint.
 #
 # ``models`` is a short list of *suggestions* only — the model id field in the UI
 # is free text, so the user can run any model the provider exposes (we can't keep
 # a complete, current list of every model id, and don't pretend to).
+DEEPSEEK_PRESET = ProviderConfig(
+    id="deepseek", label="DeepSeek", kind="openai-compatible",
+    base_url="https://api.deepseek.com", models=["deepseek-chat", "deepseek-reasoner"],
+)
+
 BUILTIN_PROVIDERS: tuple[ProviderConfig, ...] = (
     ProviderConfig(
         id="anthropic",
@@ -328,7 +330,10 @@ class FinRobotSettings(BaseSettings):
         ``create_model`` / ``validate_runtime_config`` / the settings route all
         resolve a provider id against this list.
         """
-        return [*BUILTIN_PROVIDERS, *self.custom_providers]
+        presets = list(BUILTIN_PROVIDERS)
+        if not any(provider.id == DEEPSEEK_PRESET.id for provider in self.custom_providers):
+            presets.insert(0, DEEPSEEK_PRESET)
+        return [*presets, *self.custom_providers]
 
     def provider_by_id(self, provider_id: str) -> ProviderConfig | None:
         for provider in self.providers:
@@ -498,7 +503,9 @@ class FinRobotSettings(BaseSettings):
         # Missing key reaches here → return None: it's onboarding, not a banner.
         return None
 
-    def create_model(self, model_name: str | None = None) -> Model:
+    def create_model(
+        self, model_name: str | None = None, *, request_retries: int | None = None
+    ) -> Model:
         """Create a PydanticAI Model for ``<provider_id>:<model_id>``.
 
         Resolves the provider id against the registry (``providers``) and
@@ -527,34 +534,29 @@ class FinRobotSettings(BaseSettings):
             )
         api_key = self.provider_key(provider_id)
 
-        # One shared, warm-pooled httpx client for every provider (see
-        # _shared_llm_http_client) so the proxied TLS connection survives the
-        # gap between turns instead of being re-handshaked each turn.
-        http_client = _shared_llm_http_client()
-
         if cfg.kind == "anthropic":
             from pydantic_ai.models.anthropic import AnthropicModel
             from pydantic_ai.providers.anthropic import AnthropicProvider
 
-            return AnthropicModel(
-                model_id,
-                provider=AnthropicProvider(
-                    api_key=api_key, base_url=cfg.base_url, http_client=http_client
-                ),
-            )
+            # The provider chooses the HTTP client compatible with its SDK version.
+            provider = AnthropicProvider(api_key=api_key, base_url=cfg.base_url)
+            if request_retries is not None:
+                provider = AnthropicProvider(
+                    anthropic_client=provider.client.with_options(max_retries=request_retries)
+                )
+            return AnthropicModel(model_id, provider=provider)
         elif cfg.kind == "openai-compatible":
-            # The universal base: OpenAI itself, DeepSeek, Moonshot, Qwen,
-            # OpenRouter, a local vLLM — anything speaking the OpenAI chat API
-            # at a base_url. Custom providers always land here.
             from pydantic_ai.models.openai import OpenAIChatModel
             from pydantic_ai.providers.openai import OpenAIProvider
 
-            return OpenAIChatModel(
-                model_id,
-                provider=OpenAIProvider(
-                    base_url=cfg.base_url, api_key=api_key, http_client=http_client
-                ),
+            openai_provider = OpenAIProvider(
+                base_url=cfg.base_url, api_key=api_key, http_client=_shared_llm_http_client()
             )
+            if request_retries is not None:
+                openai_provider = OpenAIProvider(
+                    openai_client=openai_provider.client.with_options(max_retries=request_retries)
+                )
+            return OpenAIChatModel(model_id, provider=openai_provider)
         elif cfg.kind == "test":
             from pydantic_ai.models.test import TestModel
 

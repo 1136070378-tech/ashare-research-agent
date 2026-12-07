@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>A 股 AI 研报平台</title>
+  <link rel="stylesheet" href="/workspace-assets/workspace.css">
+  <script type="module" src="/workspace-assets/workspace.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="top-inner">
+      <a class="brand" href="/workspace"><span class="mark" aria-hidden="true">研</span> A 股 AI 研报平台</a>
+      <div class="header-actions">
+        <span class="status" id="web-state" role="status" data-tone="neutral">正在连接</span>
+        <button id="stop" class="button quiet danger" type="button" hidden>停止服务</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <div class="hero">
+      <h1>个股研究</h1>
+      <p>配置模型、选择 A 股，生成并管理研究报告。</p>
+      <div class="hero-status">
+        <span class="status" id="engine-state" data-tone="neutral">数据引擎 · 连接中</span>
+        <span class="status" id="model-state" data-tone="neutral">模型 · 检查配置</span>
+      </div>
+    </div>
+    <p id="connection" class="message" role="alert" hidden></p>
+
+    <div id="workspace-content" hidden>
+      <div class="workspace-grid">
+        <section class="panel" aria-labelledby="model-title">
+          <h2 id="model-title">API 与模型</h2>
+          <form id="model-form">
+            <div class="fields">
+              <label>服务商
+                <select id="provider" required></select>
+              </label>
+              <label>模型 ID
+                <input id="model" list="model-presets" required maxlength="160" spellcheck="false" autocomplete="off">
+                <datalist id="model-presets"></datalist>
+              </label>
+            </div>
+            <label class="full-field">API key
+              <input type="password" id="api-key" autocomplete="new-password" spellcheck="false" maxlength="4096">
+              <small id="key-status">密钥通过 FinRobot 的本机密钥存储保存。</small>
+            </label>
+            <details id="advanced">
+              <summary>高级设置</summary>
+              <button id="add-provider" class="button quiet" type="button">添加兼容服务商</button>
+              <div id="custom-provider" hidden>
+                <div class="fields">
+                  <label>服务商 ID <input id="custom-id" placeholder="例如 moonshot" maxlength="40" spellcheck="false"></label>
+                  <label>显示名称 <input id="custom-label" maxlength="60"></label>
+                </div>
+                <label class="full-field">OpenAI 兼容 Base URL
+                  <input id="custom-url" type="url" placeholder="https://api.example.com/v1" maxlength="300" spellcheck="false">
+                </label>
+              </div>
+              <p class="muted" id="storage-mode"></p>
+            </details>
+            <div class="buttons">
+              <button id="save" class="button primary" type="submit">保存配置</button>
+              <button id="test-model" class="button secondary" type="button">测试连接</button>
+            </div>
+            <p class="help">测试使用已保存的配置，发送一次最小模型请求，可能产生少量费用。</p>
+            <p class="message" id="config-message" role="status" hidden></p>
+          </form>
+        </section>
+
+        <section class="panel" aria-labelledby="research-title">
+          <h2 id="research-title">研究设置</h2>
+          <form id="research-form">
+            <label for="ticker">股票代码</label>
+            <div class="inline">
+              <input id="ticker" placeholder="例如 600519 或 000001.SZ" maxlength="32" autocomplete="off" spellcheck="false" required>
+              <button id="lookup" class="button secondary" type="button">验证股票</button>
+            </div>
+            <p class="help">支持代码输入。暂未提供中文公司名搜索。</p>
+            <p id="security" class="message" role="status" hidden></p>
+            <div id="recent" class="recent" hidden></div>
+            <div class="fields compact">
+              <label>报告语言
+                <select id="language"><option value="zh">中文</option><option value="en">英文</option></select>
+              </label>
+              <label>详细程度
+                <select id="detail"><option value="standard">标准</option><option value="concise">简洁</option><option value="detailed">详细</option></select>
+              </label>
+            </div>
+            <fieldset class="focus">
+              <legend>研究重点 <span class="muted">可多选</span></legend>
+              <div class="choices">
+                <label><input type="checkbox" value="profitability">盈利能力</label>
+                <label><input type="checkbox" value="cash_flow">现金流</label>
+                <label><input type="checkbox" value="valuation">估值</label>
+                <label><input type="checkbox" value="risk">风险</label>
+                <label><input type="checkbox" value="competition">行业竞争</label>
+              </div>
+            </fieldset>
+            <label class="full-field">补充问题 <span class="muted">可选</span>
+              <textarea id="question" rows="3" maxlength="1500" placeholder="重点解释现金流与利润是否匹配，并说明估值对增长假设的敏感性。"></textarea>
+            </label>
+            <p class="help">可指定分析问题。估值公式、评级和章节结构沿用标准研报。</p>
+            <p id="rerun-note" class="message" role="status" hidden></p>
+            <div class="buttons">
+              <button id="submit-run" class="button primary" type="submit" disabled>开始分析</button>
+              <span id="submit-hint" class="muted"></span>
+            </div>
+            <p id="research-message" class="message" role="status" hidden></p>
+          </form>
+        </section>
+      </div>
+
+      <section class="panel wide" id="execution" aria-labelledby="execution-title">
+        <div class="panel-head">
+          <div><h2 id="execution-title">任务进度</h2><p class="help">关闭网页后任务继续运行。停止服务会中断任务，耗时随数据源和模型响应变化。</p></div>
+          <span id="run-status" class="status" data-tone="neutral">当前无任务</span>
+        </div>
+        <div id="run-content" hidden>
+          <div class="run-meta">
+            <strong id="run-ticker"></strong>
+            <span id="elapsed" class="muted"></span>
+            <button id="cancel" class="button quiet danger" type="button" hidden>取消任务</button>
+            <a id="completed-report" class="button primary" hidden>打开报告</a>
+          </div>
+          <p id="run-message" class="message" role="status" hidden></p>
+          <ol id="timeline" class="timeline" aria-label="真实任务阶段"></ol>
+          <ul id="run-warnings" class="warnings" hidden></ul>
+        </div>
+        <details class="diagnostic">
+          <summary>诊断信息</summary>
+          <pre id="diagnostic"></pre>
+          <button id="copy-diagnostic" class="button secondary" type="button">复制诊断信息</button>
+          <span id="copy-status" class="help" role="status"></span>
+        </details>
+      </section>
+
+      <section class="panel wide" aria-labelledby="history-title">
+        <div class="panel-head">
+          <h2 id="history-title">研究历史</h2>
+          <form id="history-filter" class="inline">
+            <input id="history-ticker" aria-label="按股票代码筛选" placeholder="按股票代码筛选" maxlength="32">
+            <button class="button secondary" type="submit">筛选</button>
+          </form>
+        </div>
+        <p id="history-message" class="message" role="status" hidden></p>
+        <div class="table-scroll">
+          <table class="history">
+            <thead><tr><th>股票</th><th>时间</th><th>模型</th><th>状态</th><th>操作</th></tr></thead>
+            <tbody id="history-rows"></tbody>
+          </table>
+        </div>
+        <div class="pagination" id="pagination" hidden>
+          <button class="button quiet" id="prev-page" type="button">上一页</button>
+          <span id="page-number"></span>
+          <button class="button quiet" id="next-page" type="button">下一页</button>
+        </div>
+      </section>
+    </div>
+  </main>
+  <footer>分析结果仅供参考，不构成投资建议。</footer>
+</body>
+</html>

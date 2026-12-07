@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from statistics import median
 from typing import Any
@@ -256,7 +257,9 @@ async def _sticky_peer_selection(
     )
 
 
-async def _deterministic_select_peers(deps: FinRobotDeps, ticker: str) -> PeerSelection:
+async def _deterministic_select_peers(
+    deps: FinRobotDeps, ticker: str, structured_context: dict[str, object],
+) -> PeerSelection:
     """Deterministic peer selection: PEER_CANDIDATES fetch + pure screen (ADR-0014).
 
     Replaces the retired LLM selection, whose run-to-run nondeterminism swung
@@ -285,8 +288,7 @@ async def _deterministic_select_peers(deps: FinRobotDeps, ticker: str) -> PeerSe
         result = await deps.data_layer.fetch(DataType.PEER_CANDIDATES, ticker)
     except ProviderError as e:
         raise ValueError(
-            f"peer candidates unavailable for {ticker} (FMP-only data type; "
-            f"comps degrades without it): {e}"
+            f"peer candidates unavailable for {ticker}: {safe_error_text(e)}"
         ) from e
     if result.data.get("error"):
         raise ValueError(f"peer candidates unavailable for {ticker}: {result.data['error']}")
@@ -295,7 +297,18 @@ async def _deterministic_select_peers(deps: FinRobotDeps, ticker: str) -> PeerSe
         raise ValueError(
             f"peer screen for {ticker} produced no eligible peers "
             f"(pool empty after market-cap band + NM filter) — comps degrades"
+            + (f". {safe_error_text(result.warnings[0])}" if result.warnings else "")
         )
+    if is_a_share(ticker) and result.provider == "eastmoney":
+        names = result.data["names"]
+        quotes = result.data["quotes"]
+        structured_context["a_share_peer_candidates"] = {
+            "trade_date": result.data["profile"].get("trade_date"),
+            "peers": [
+                {"ticker": symbol, "name": names.get(symbol), "pe_ratio": quotes[symbol]["pe"]}
+                for symbol in screen.tickers
+            ],
+        }
     return PeerSelection(tickers=screen.tickers, rationale=screen.rationale)
 
 
@@ -419,7 +432,7 @@ async def execute_peer_analysis(
         selection = (
             sticky_selection
             if sticky_selection is not None
-            else await _deterministic_select_peers(deps, ticker)
+            else await _deterministic_select_peers(deps, ticker, structured_context)
         )
 
     # A company is never its own comp. The LLM (and occasionally a caller) sometimes
@@ -462,8 +475,9 @@ async def execute_peer_analysis(
                 company, fmp_api_key=getattr(deps.settings, "fmp_api_key", None)
             )
             company = calculate_multiples(company)
-            xbrl_result = await deps.data_layer.fetch(DataType.XBRL_FACTS, peer_ticker)
-            company = override_company_with_xbrl(company, xbrl_result.data)
+            if not is_a_share(peer_ticker):
+                xbrl_result = await deps.data_layer.fetch(DataType.XBRL_FACTS, peer_ticker)
+                company = override_company_with_xbrl(company, xbrl_result.data)
             # Forward enrichment (shared with the target in execute_peer_analysis).
             # forward_usd_safe + forward_trailing_eps are captured above from _fin's
             # normalization-surviving signals; the eps anchor lets the guard catch a
@@ -514,19 +528,7 @@ async def execute_peer_analysis(
     # The deterministic screen intentionally over-selects (PEER_SCREEN_TOP_N=7)
     # as drop-insurance, but the comp set is capped at _PEER_COMP_SET_MAX=6. When
     # every candidate fetches cleanly the lowest-ranked survivor is trimmed here.
-    # That trim was SILENT — the screen rationale ("picking 7 firms: …") still
-    # claimed 7 while the delivered table showed 6, breaking the 7→6 audit trail
-    # (KO 2026-07-02: PRMB in the trace, absent from the table, no drop record).
-    # Name each trimmed peer in peer_drops so the reconciliation surfaces.
-    # The reason string is READER-FACING (artifact warning → report "peers
-    # excluded" section) — financial language only; the over-select/fetch
-    # mechanics above stay in this comment (2026-07-07 external audit).
-    for trimmed in survivors[_PEER_COMP_SET_MAX:]:
-        peer_drops[trimmed.ticker] = (
-            f"ranked below the {_PEER_COMP_SET_MAX}-peer comp-set cap on "
-            "comparability — less comparable than the retained peers; excluded "
-            "by ranking, not by data quality"
-        )
+    trimmed = survivors[_PEER_COMP_SET_MAX:]
     peers: list[CompanyFinancials] = survivors[:_PEER_COMP_SET_MAX]
 
     # A thin comp set is a QUALITY problem, not a crash. peer_analysis is a
@@ -639,7 +641,7 @@ async def execute_peer_analysis(
     # genuine comp lost to a transient FX rate-limit — e.g. a foreign memory peer
     # like SK Hynix — is visibly accounted for, never silently swapped for a
     # less-comparable substitute that happened to fetch cleanly. Each reason
-    # carries its own cause (fetch/FX failure, non-positive revenue, or cap-trim),
+    # carries its own cause (fetch/FX failure or non-positive revenue),
     # so the screen's "picking N firms" rationale reconciles to the delivered set.
     if peer_drops:
         dropped_warning = (
@@ -666,6 +668,8 @@ async def execute_peer_analysis(
         f"Median P/E: {pe_str}. "
         f"{selection.rationale}"
     )
+    if trimmed:
+        narrative += f" Lower-ranked candidates beyond the {len(peers)}-peer cap: {', '.join(p.ticker for p in trimmed)}."
     return StepOutput(text=narrative, structured=peer_comps)
 
 
@@ -737,7 +741,7 @@ async def execute_financial_data_step(
             net_income_usd=financial_data.income.net_income,
             shares=financial_data.market.shares_outstanding,
         )
-        structured_context["forward_financials"] = get_forward_financials(
+        forward = get_forward_financials(
             ticker=ticker,
             yf_info=None,
             fmp_analyst_estimates=_fwd_raw.payload(),
@@ -746,6 +750,11 @@ async def execute_financial_data_step(
             trailing_eps_usd=_target_trailing_eps,
             a_share=is_a_share(ticker),
         )
+        if _fwd_raw.provenance.provider == "eastmoney" and not _fwd_raw.rows:
+            forward = replace(forward, warnings=_fwd_raw.warnings or [
+                "A-share analyst consensus is unavailable from the configured data sources."
+            ])
+        structured_context["forward_financials"] = forward
     except (ProviderError, ValueError, KeyError, TypeError) as _fwd_err:
         logger.debug("forward estimates unavailable for %s: %s", ticker, _fwd_err)
 

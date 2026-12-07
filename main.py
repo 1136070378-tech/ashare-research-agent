@@ -41,6 +41,7 @@ logger = logging.getLogger("finrobot.web")
 
 APP_ROOT = Path(__file__).resolve().parent
 STATIC_DIR = APP_ROOT / "static"
+LOCAL_WEB = os.environ.get("FINROBOT_LOCAL_WEB") == "1"
 
 # ── 密钥注入 ──────────────────────────────────────────────────────────────
 # 引擎约定：LLM provider key 存在 secret store 的 ``provider_key:<id>`` 下，
@@ -73,7 +74,8 @@ def _seed_secrets() -> None:
     logger.info("DeepSeek key 已写入 %s", secrets_path)
 
 
-_seed_secrets()
+if not LOCAL_WEB:
+    _seed_secrets()
 
 # 引擎在 import 时会构建 app 并装好全部中间件与路由。
 from finrobot import server as _server  # noqa: E402
@@ -110,6 +112,24 @@ class AccessCodeMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         expected = os.environ.get("FINROBOT_ACCESS_CODE", "").strip()
         path = request.url.path
+
+        if LOCAL_WEB:
+            from frontend.local_web import is_public
+
+            local = request.app.state.local_runtime
+            origin = request.headers.get("Origin")
+            if (origin and origin != local.origin) or request.headers.get("Sec-Fetch-Site") in {"same-site", "cross-site"}:
+                return JSONResponse({"detail": "请从本机工作台访问。"}, status_code=403)
+            if path == "/chat" and request.method == "POST":
+                return JSONResponse({"detail": "本地工作台请通过任务表单启动分析。"}, status_code=403)
+            if path == "/health" or is_public(path) or local.has_session(request):
+                response = await call_next(request)
+                if not path.startswith("/workspace-assets/"):
+                    response.headers["Cache-Control"] = "no-store"
+                    response.headers["Referrer-Policy"] = "no-referrer"
+                    response.headers["X-Frame-Options"] = "DENY"
+                return response
+            return JSONResponse({"detail": "本机会话无效，请重新打开工作台。"}, status_code=401)
 
         if path in self.OPEN_PATHS or path.startswith(self.OPEN_PREFIXES):
             return await call_next(request)
@@ -155,7 +175,9 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware  # noqa: E402
 
 public_host = os.environ.get("FINROBOT_PUBLIC_HOST", "").strip()
 allowed = ["127.0.0.1", "localhost", "testserver", "test"]
-if public_host:
+if LOCAL_WEB:
+    allowed = ["127.0.0.1"]
+elif public_host:
     allowed.append(public_host)
     logger.info("TrustedHost 白名单: %s", allowed)
 else:
@@ -167,6 +189,11 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed)
 
 # ── 静态前端 ──────────────────────────────────────────────────────────────
 # SPA 回退：非 /api 路径一律返回 index.html，由前端路由接管。
+if LOCAL_WEB:
+    from frontend.local_web import install_local_web
+
+    install_local_web(app)
+
 if STATIC_DIR.exists():
     app.mount("/assets", StaticFiles(directory=STATIC_DIR / "assets"), name="assets")
 

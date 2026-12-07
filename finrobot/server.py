@@ -99,6 +99,9 @@ async def hydrate_settings_from_secrets(settings: Any, secret_store: SecretStore
         value = await secret_store.get(f"provider_key:{provider.id}")
         if value:
             provider_keys[provider.id] = value
+    from finrobot.warning_text import remember_secrets
+
+    remember_secrets([*provider_keys.values(), *update.values()])
     if provider_keys:
         settings = settings.with_provider_keys(provider_keys)
     return settings
@@ -266,7 +269,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # with ctx.deps) and Coverage-batch runs both reach the cap through
     # deps.run_semaphore inside Pipeline.execute — there is no longer an
     # un-gated path that bypasses the shared pool.
-    run_semaphore = asyncio.Semaphore(_MAX_CONCURRENT_RUNS)
+    local = getattr(app.state, "local_runtime", None)
+    run_semaphore = asyncio.Semaphore(1 if local else _MAX_CONCURRENT_RUNS)
 
     # Coverage Desk store — the user's research coverage universe (groups +
     # members). Own aiosqlite db at ~/.finrobot/coverage.db; the overview
@@ -553,6 +557,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # we tear down shared resources (data_layer, run_store).
     await asyncio.gather(*app.state.run_tasks.values(), return_exceptions=True)
     await data_layer.close()
+    if deps.data_layer is not data_layer:
+        await deps.data_layer.close()
     await app.state.run_store.close()
     # Close every aiosqlite-backed store explicitly so the WAL gets
     # checkpointed before the asyncio loop tears down. Without this the
@@ -1431,6 +1437,9 @@ async def health(request: Request) -> dict[str, Any]:
         "agents_ready": agents_ready,
     }
     token = get_capability_token()
-    if token:
+    local = getattr(state, "local_runtime", None)
+    if local is not None:
+        body.update(app=local.app_id, instance=local.instance, web_ready=not local.stopping)
+    elif token:
         body["token"] = token
     return body

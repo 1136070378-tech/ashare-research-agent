@@ -51,6 +51,12 @@ _BUILTIN_PROVIDER_IDS: frozenset[str] = frozenset(p.id for p in BUILTIN_PROVIDER
 # A single-process desktop server makes an in-process lock sufficient.
 _settings_mutation_lock = asyncio.Lock()
 
+
+def require_settings_writable(request: Request) -> None:
+    local = getattr(request.app.state, "local_runtime", None)
+    if local is not None and (local.stopping or request.app.state.run_tasks):
+        raise HTTPException(status_code=409, detail="任务运行或服务停止期间不能修改配置。")
+
 # Grace period before a replaced DataLayer is actually closed. Pipelines read
 # ``deps.data_layer`` afresh on every fetch (the deps object is mutated in
 # place), so after a swap only fetches ALREADY awaiting on the old layer still
@@ -282,6 +288,7 @@ async def put_settings_route(update: SettingsUpdate, request: Request) -> Settin
     the body is a read-modify-write over deps.settings + keychain +
     settings.json, so concurrent PUTs would silently drop one caller's fields."""
     async with _settings_mutation_lock:
+        require_settings_writable(request)
         return await _put_settings_locked(update, request)
 
 
@@ -354,6 +361,14 @@ async def _put_settings_locked(update: SettingsUpdate, request: Request) -> Sett
     # construction while the config is invalid, so nothing crashes. (Structural
     # errors in custom_providers are still a hard 400 — see _validate_custom_providers.)
 
+    from finrobot.warning_text import redact_known_secrets, remember_secrets
+
+    remember_secrets([*data_secret_merge.values(), *provider_key_merge.values()])
+    if getattr(request.app.state, "local_runtime", None) is not None:
+        serialized = json.dumps(non_secret_updates, ensure_ascii=False, default=str)
+        if redact_known_secrets(serialized) != serialized:
+            raise HTTPException(status_code=400, detail="疑似密钥出现在非密钥设置中。")
+
     # Only WRITE secrets that arrived with a truthy value. A falsy/empty value in a
     # PUT is "no change", NOT "delete" (BUG-005) — the common case is the user
     # editing an unrelated field with the masked key input left blank. Deleting a
@@ -417,6 +432,7 @@ async def clear_secret_route(body: ClearSecretRequest, request: Request) -> Sett
     resurrect the just-cleared key or drop the PUT's fields.
     """
     async with _settings_mutation_lock:
+        require_settings_writable(request)
         return await _clear_secret_locked(body, request)
 
 
@@ -487,6 +503,8 @@ async def test_provider_route(body: TestProviderRequest, request: Request) -> Te
     cfg = settings.provider_by_id(body.provider_id)
     if cfg is None:
         raise HTTPException(status_code=404, detail=f"Unknown provider '{body.provider_id}'.")
+    if cfg.kind == "test" and getattr(request.app.state, "local_runtime", None) is not None:
+        return TestProviderResponse(ok=False, code="no_model")
     if cfg.kind != "test" and not settings.provider_key(body.provider_id):
         return TestProviderResponse(ok=False, code="no_key")
     model_id = (body.model_id or "").strip()
@@ -746,7 +764,7 @@ async def _build_response(request: Request) -> SettingsResponse:
                 base_url=provider.base_url,
                 models=provider.models,
                 key_set=key_set,
-                is_builtin=provider.id in _BUILTIN_PROVIDER_IDS,
+                is_builtin=not any(custom.id == provider.id for custom in settings.custom_providers),
             )
         )
 
