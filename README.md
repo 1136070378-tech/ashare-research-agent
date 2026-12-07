@@ -29,7 +29,14 @@ export FINROBOT_DEEPSEEK_KEY='sk-...'      # 方式一：环境变量
 # 方式二：已有本机 FinRobot 配置时，run-local.sh 会自动读 ~/.finrobot/.secrets
 
 # 3. 启动
-bash run-local.sh        # 默认 http://127.0.0.1:8000，口令 finrobot-local
+bash run-local.sh        # 默认 http://127.0.0.1:8000
+```
+
+启动时终端会打印本次的访问口令（未显式设置 `FINROBOT_ACCESS_CODE` 时随机生成，
+每次启动都不同）。接口调用需带上它：
+
+```bash
+curl -H "X-Access-Code: <终端打印的口令>" http://127.0.0.1:8000/api/...
 ```
 
 要求 Python ≥ 3.11（实测 3.13.12）。
