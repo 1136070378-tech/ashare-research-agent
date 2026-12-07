@@ -1,0 +1,15 @@
+# 引擎运行时依赖（与 pyproject.toml 一致，部署沙箱用 pip 直接装）
+pydantic-ai>=1.70.0
+pydantic-settings>=2.0
+fastapi>=0.115
+uvicorn>=0.34
+aiosqlite>=0.20
+httpx>=0.27
+yfinance>=0.2
+click>=8.1
+pyyaml>=6.0
+matplotlib>=3.8
+jinja2>=3.1
+rank-bm25>=0.2.2
+edgartools>=5.31.5
+ddgs>=9.14.4

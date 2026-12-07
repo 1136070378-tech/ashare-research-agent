@@ -1,0 +1,1038 @@
+"""东方财富（EastMoney）A 股数据 provider。
+
+为什么需要它
+============
+FinRobot 原生 provider 链是美股口径（yfinance / FMP / Finnhub / SEC EDGAR）。
+A 股在这条链上全部失效：yfinance 对 A 股频繁 429，FMP/Finnhub 需要付费 key，
+EDGAR 只覆盖美国公司。之前本机版用「Vite 中间件预热 canonical 缓存」绕过，
+但那只在本机有效 —— 部署到远端沙箱后没有 Vite dev server，链路就断了。
+
+这个 provider 把取数逻辑搬进引擎内部，成为 provider 链的一等公民，因此
+可以随引擎一起部署到任何有外网的 Python 环境。
+
+数据源（全部为东方财富公开接口，无需 API key）
+==============================================
+- push2his      日线 K 线（前复权）
+- datacenter    F10 主要财务指标 / 三大报表
+- datacenter-web 估值分析快照（PE/PB/市值）
+- search-api-web 个股新闻
+- np-anotice-stock 交易所/巨潮监管公告
+
+口径约定
+========
+- **provider 返回人民币原值**（与 yfinance 返回原币种一致）。USD 折算由引擎
+  既有的 ``normalize_financials_to_usd()`` 负责，它会按 reporting_currency
+  请求汇率 —— 这里如实填 ``CNY``，不伪装成 USD。
+- 亏损公司的 ``pe_ratio`` 置 ``None``：PE 在净利润为负时无经济含义，置空
+  等价「未报告」。绝不取绝对值或编造 —— 引擎 validators 要求 pe_ratio 若
+  设置必须为正，伪造会直接让 critical step 中止。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+from datetime import datetime, timezone
+from typing import Any
+
+import httpx
+
+from finrobot.engine.data.interface import DataProvider, DataResult, ProviderError
+from finrobot.engine.data.types import DataType
+
+logger = logging.getLogger(__name__)
+
+# ── HTTP 客户端参数 ────────────────────────────────────────────────────────
+# 东财是公开接口、限速不严，但仍做超时与 UA 伪装（缺 UA 会被直接拒）。
+_TIMEOUT = httpx.Timeout(20.0, connect=10.0)
+_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+)
+_REFERER = "https://data.eastmoney.com/"
+
+_SUPPORTED = [
+    DataType.PRICE,
+    DataType.QUOTE,
+    DataType.PRICE_RANGE,
+    DataType.FINANCIALS,
+    DataType.NEWS,
+    DataType.PROFILE,
+    DataType.PEER_CANDIDATES,
+    DataType.FORWARD_ESTIMATES,
+    DataType.DIVIDENDS,
+]
+
+# A 股代码 → (东财 market, 交易所后缀)。market: 1=沪 0=深/北。
+_MARKET_BY_PREFIX = (
+    ("688", 1, "SS"),  # 科创板
+    ("60", 1, "SS"),  # 沪市主板
+    ("900", 1, "SS"),  # 沪市 B 股
+    ("8", 0, "BJ"),  # 北交所
+    ("4", 0, "BJ"),  # 北交所
+    ("92", 0, "BJ"),  # 北交所
+    ("00", 0, "SZ"),  # 深市主板
+    ("30", 0, "SZ"),  # 创业板
+    ("20", 0, "SZ"),  # 深市 B 股
+)
+
+_SUFFIX_RE = re.compile(
+    r"^(?:(SH|SZ|BJ|SS)\.)?(\d{6})(?:\.(SH|SZ|BJ|SS))?$"  # 600519 / 600519.SH / SH.600519
+    r"|^(SH|SZ|BJ|SS)(\d{6})$",  # SH600519（东方财富/同花顺常用前缀写法）
+    re.IGNORECASE,
+)
+
+
+def parse_a_share(raw: str) -> dict[str, Any] | None:
+    """把用户输入的各种写法归一成 A 股标识。
+
+    接受 ``600519`` / ``600519.SH`` / ``600519.SS`` / ``SH600519`` / ``000505.SZ``
+    等形式。**非 A 股代码返回 None**（由调用方决定是否抛错），这样同一个
+    provider 链里 A 股与美股可以共存 —— 美股代码交给 yfinance。
+
+    返回 ``ticker``（带交易所后缀，引擎内部统一用这个）、``code``（6 位）、
+    ``market``（东财 market 编号）、``suffix``（SS/SZ/BJ）。
+    """
+    s = (raw or "").strip().upper()
+    if not s:
+        return None
+    m = _SUFFIX_RE.match(s)
+    if not m:
+        return None
+    # 两种写法：后缀式（600519.SH）与前缀式（SH600519）各占一组捕获。
+    if m.group(2):
+        code = m.group(2)
+        explicit = (m.group(1) or m.group(3) or "").upper()
+    else:
+        code = m.group(5)
+        explicit = (m.group(4) or "").upper()
+    explicit = {"SH": "SS"}.get(explicit, explicit)
+
+    market, suffix = 0, "SZ"
+    for prefix, mk, sf in _MARKET_BY_PREFIX:
+        if code.startswith(prefix):
+            market, suffix = mk, sf
+            break
+    if explicit:
+        suffix = explicit
+        market = 1 if suffix == "SS" else 0
+
+    return {
+        "ticker": f"{code}.{suffix}",
+        "code": code,
+        "market": market,
+        "suffix": suffix,
+        "exchange": {"SS": "SSE", "SZ": "SZSE", "BJ": "BSE"}[suffix],
+    }
+
+
+def ticker_variants(info: dict[str, Any]) -> list[str]:
+    """一个标的的全部合理 ticker 写法。
+
+    引擎不同层对 ticker 的写法并不统一（有的传 ``688147.SS``，有的传
+    ``688147``），provider 链按 ticker 逐个匹配。缓存 key 也会跟着分裂 ——
+    之前就踩过「预热写的 ``000505``、研报读 ``000505.SZ``，读到过期数据」的坑。
+    这里返回全部变体，调用方一次写全，避免命中旧数据。
+
+    沪市同时给 ``.SS``（引擎内部约定）与 ``.SH``（yfinance/东财惯例），
+    因为下游可能按任一写法查缓存。
+    """
+    code, suffix = info["code"], info["suffix"]
+    aliases = {"SS": ["SS", "SH"], "SZ": ["SZ"], "BJ": ["BJ"]}[suffix]
+    return list(dict.fromkeys([info["ticker"], code, *[f"{code}.{a}" for a in aliases]]))
+
+
+class EastMoneyProvider(DataProvider):
+    """东方财富 A 股 provider。"""
+
+    def __init__(self, *, timeout: float = 20.0) -> None:
+        self._timeout = httpx.Timeout(timeout, connect=min(10.0, timeout))
+        self._client: httpx.AsyncClient | None = None
+        self._lock = asyncio.Lock()
+
+    # ── DataProvider 契约 ────────────────────────────────────────────────
+    @property
+    def name(self) -> str:
+        return "eastmoney"
+
+    def capabilities(self) -> list[str | DataType]:
+        return list(_SUPPORTED)
+
+    @property
+    def financials_fields(self) -> set[str]:
+        return {
+            "revenue",
+            "ebitda",
+            "net_income",
+            "market_cap",
+            "shares_outstanding",
+            "gross_margin",
+            "operating_margin",
+            "pe_ratio",
+            "total_debt",
+            "total_cash",
+        }
+
+    async def fetch(self, ticker: str, data_type: str | DataType, **kwargs: Any) -> DataResult:
+        info = parse_a_share(ticker)
+        if info is None:
+            # 非 A 股：让链上其它 provider 处理（DataLayer 会继续往下找）。
+            raise ProviderError(f"'{ticker}' 不是 A 股代码，EastMoney 不处理")
+
+        dt = DataType(data_type) if not isinstance(data_type, DataType) else data_type
+        if dt not in _SUPPORTED:
+            raise ProviderError(f"data_type '{dt}' 不由 EastMoney 支持")
+
+        if dt == DataType.PRICE:
+            return await self._fetch_price(info)
+        if dt == DataType.QUOTE:
+            return await self._fetch_quote(info)
+        if dt == DataType.PRICE_RANGE:
+            return await self._fetch_price_range(
+                info, start=kwargs["start"], end=kwargs["end"], interval=kwargs.get("interval", "1d")
+            )
+        if dt == DataType.FINANCIALS:
+            return await self._fetch_financials(info)
+        if dt == DataType.NEWS:
+            return await self._fetch_news(info, limit=int(kwargs.get("limit", 10)))
+        if dt == DataType.PROFILE:
+            return await self._fetch_profile(info)
+        if dt == DataType.PEER_CANDIDATES:
+            return await self._fetch_peer_candidates(info)
+        if dt == DataType.FORWARD_ESTIMATES:
+            return await self._fetch_forward_estimates(info)
+        if dt == DataType.DIVIDENDS:
+            return await self._fetch_dividends(info)
+        raise ProviderError(f"未实现的 data_type '{dt}'")  # pragma: no cover
+
+    # ── HTTP 层 ──────────────────────────────────────────────────────────
+    async def _http(self) -> httpx.AsyncClient:
+        if self._client is None:
+            async with self._lock:
+                if self._client is None:
+                    self._client = httpx.AsyncClient(
+                        timeout=self._timeout,
+                        headers={"User-Agent": _UA, "Referer": _REFERER},
+                        follow_redirects=True,
+                    )
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+    async def _get_json(self, url: str, params: dict[str, Any] | None = None) -> Any:
+        """GET 并解析 JSON；JSONP 响应自动剥壳。
+
+        东财部分接口（新闻搜索）返回 JSONP 而非纯 JSON，这里统一处理，
+        调用方不必关心差异。
+
+        东财在并发请求下会偶发 ``RemoteProtocolError``（连接被直接断开，
+        不返回任何响应），这不是「无数据」而是可重试的传输层抖动。因此对
+        传输错误与 5xx 做最多 3 次退避重试；4xx 属于确定性错误，立即失败。
+        """
+        client = await self._http()
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            if attempt:
+                await asyncio.sleep(0.6 * attempt)
+            try:
+                resp = await client.get(url, params=params)
+            except httpx.HTTPError as exc:
+                last_exc = exc
+                continue
+            if resp.status_code >= 500:
+                last_exc = ProviderError(f"东财返回 HTTP {resp.status_code}: {url}")
+                continue
+            if resp.status_code != 200:
+                raise ProviderError(f"东财返回 HTTP {resp.status_code}: {url}")
+            text = resp.text.strip()
+            if text.startswith("cb(") or text.startswith("callback("):
+                text = text[text.index("(") + 1 : text.rindex(")")]
+            try:
+                return json.loads(text)
+            except json.JSONDecodeError as exc:
+                raise ProviderError(f"东财返回非 JSON: {text[:160]}") from exc
+        raise ProviderError(
+            f"东财请求失败 {url}: {type(last_exc).__name__}: {last_exc}"
+        ) from last_exc
+
+    async def _datacenter(self, report: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """datacenter 系列接口的统一取数。
+
+        响应形如 ``{"result": {"data": [...]}}``；``data`` 为空表示无数据
+        （不是错误），返回空列表让上层决定如何降级。
+        """
+        payload = await self._get_json(
+            "https://datacenter.eastmoney.com/securities/api/data/v1/get",
+            {
+                "reportName": report,
+                "columns": "ALL",
+                "pageNumber": 1,
+                "pageSize": params.pop("pageSize", 30),
+                "source": "HSF10",
+                "client": "PC",
+                **params,
+            },
+        )
+        result = payload.get("result") or {}
+        return list(result.get("data") or [])
+
+    # ── 取数：行情 ────────────────────────────────────────────────────────
+    async def _kline(self, info: dict[str, Any], *, limit: int = 260) -> list[dict[str, Any]]:
+        """日线前复权 K 线。``limit`` 默认 260 ≈ 一年交易日。
+
+        东财 ``push2his`` 会对高频/机房 IP 直接断开连接（RemoteProtocolError，
+        无响应体），重试也无效，所以这里做双源：东财失败即落到腾讯 ifzq。
+        两者都是前复权日线，口径一致；腾讯返回
+        ``[日期, 开, 收, 高, 低, 成交量]``，注意它的高/低列顺序与东财相反。
+        """
+        try:
+            payload = await self._get_json(
+                "https://push2his.eastmoney.com/api/qt/stock/kline/get",
+                {
+                    "secid": f"{info['market']}.{info['code']}",
+                    "fields1": "f1,f2,f3,f4,f5,f6",
+                    "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61",
+                    "klt": 101,  # 日线
+                    "fqt": 1,  # 前复权
+                    "end": "20500101",
+                    "lmt": limit,
+                },
+            )
+        except ProviderError as exc:
+            logger.warning("东财 K 线不可用，切换腾讯源：%s", exc)
+            return await self._kline_tencent(info, limit=limit)
+
+        data = payload.get("data") or {}
+        rows: list[dict[str, Any]] = []
+        for line in data.get("klines") or []:
+            parts = line.split(",")
+            if len(parts) < 6:
+                continue
+            rows.append(
+                {
+                    "date": parts[0],
+                    "open": _f(parts[1]),
+                    "close": _f(parts[2]),
+                    "high": _f(parts[3]),
+                    "low": _f(parts[4]),
+                    "volume": _f(parts[5]),
+                }
+            )
+        if not rows:
+            logger.warning("东财 K 线为空，切换腾讯源：%s", info["ticker"])
+            return await self._kline_tencent(info, limit=limit)
+        return rows
+
+    async def _kline_tencent(
+        self, info: dict[str, Any], *, limit: int = 260
+    ) -> list[dict[str, Any]]:
+        """腾讯 ifzq 前复权日线（东财行情接口被断连时的备源）。
+
+        复权口径同为前复权（qfq），与东财一致，可直接互换。
+
+        参数陷阱：``param`` 必须是 ``symbol,day,start,end,limit,qfq``，且
+        **start 与 end 要么同时给、要么同时留空**。只给 start 会返回
+        ``{"code":1,"msg":"bad params"}``，data 里没有任何 K 线字段 ——
+        早期版本按「limit 推算起始日」只填 start，结果 limit=2 的现价查询
+        全部静默返回空。现在固定用「起止都留空 + limit」的形式，腾讯会
+        返回最近 limit 根日线。
+        """
+        prefix = {"SS": "sh", "SZ": "sz", "BJ": "bj"}[info["suffix"]]
+        symbol = f"{prefix}{info['code']}"
+        payload = await self._get_json(
+            "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
+            {"param": f"{symbol},day,,,{max(limit, 2)},qfq"},
+        )
+        node = ((payload or {}).get("data") or {}).get(symbol) or {}
+        # qfqday = 前复权；未复权时腾讯只给 "day"。
+        raw = node.get("qfqday") or node.get("day") or []
+        rows: list[dict[str, Any]] = []
+        for parts in raw:
+            if len(parts) < 6:
+                continue
+            # 腾讯列序：日期, 开, 收, 高, 低, 成交量
+            rows.append(
+                {
+                    "date": str(parts[0]),
+                    "open": _f(parts[1]),
+                    "close": _f(parts[2]),
+                    "high": _f(parts[3]),
+                    "low": _f(parts[4]),
+                    "volume": _f(parts[5]),
+                }
+            )
+        if not rows:
+            msg = (payload or {}).get("msg") or "无数据"
+            raise ProviderError(f"腾讯源未返回 {info['ticker']} 的 K 线（{msg}）")
+        return rows
+
+    async def _fetch_price(self, info: dict[str, Any]) -> DataResult:
+        bars = await self._kline(info, limit=260)
+        if not bars:
+            raise ProviderError(f"东财未返回 {info['ticker']} 的 K 线")
+        last = bars[-1]
+        warnings: list[str] = []
+        try:
+            valuation = await self._valuation(info)
+        except ProviderError as exc:
+            valuation = {}
+            warnings.append(f"估值快照不可用（{exc}），市值与 PE 缺失")
+
+        price = last["close"]
+        return DataResult(
+            data={
+                "ticker": info["ticker"],
+                "current_price": price,
+                "quote_currency": "CNY",
+                "exchange": info["exchange"],
+                "market_state": _market_state(),
+                "quote_timestamp": None,
+                "price_history": bars,
+                "high_52w": max(b["high"] for b in bars),
+                "low_52w": min(b["low"] for b in bars),
+                "market_cap": valuation.get("market_cap"),
+                "pe_ratio": valuation.get("pe_ratio"),
+                "pb_ratio": valuation.get("pb_ratio"),
+                "company_name": valuation.get("company_name"),
+                "source_provider": self.name,
+            },
+            provider=self.name,
+            ticker=info["ticker"],
+            data_type=DataType.PRICE,
+            timestamp=datetime.now(tz=timezone.utc),
+            warnings=warnings,
+        )
+
+    async def _fetch_quote(self, info: dict[str, Any]) -> DataResult:
+        """轻量现价（不做完整 K 线拉取）。"""
+        bars = await self._kline(info, limit=2)
+        if not bars:
+            raise ProviderError(f"东财未返回 {info['ticker']} 的现价")
+        return DataResult(
+            data={"price": bars[-1]["close"], "quote_currency": "CNY"},
+            provider=self.name,
+            ticker=info["ticker"],
+            data_type=DataType.QUOTE,
+            timestamp=datetime.now(tz=timezone.utc),
+        )
+
+    async def _fetch_price_range(
+        self, info: dict[str, Any], *, start: str, end: str, interval: str = "1d"
+    ) -> DataResult:
+        if interval not in ("1d", "1w", "1M"):
+            raise ProviderError(f"EastMoney 不支持 interval='{interval}'（支持 1d/1w/1M）")
+        klt = {"1d": 101, "1w": 102, "1M": 103}[interval]
+        payload = await self._get_json(
+            "https://push2his.eastmoney.com/api/qt/stock/kline/get",
+            {
+                "secid": f"{info['market']}.{info['code']}",
+                "fields1": "f1,f2,f3,f4,f5,f6",
+                "fields2": "f51,f52,f53,f54,f55,f56",
+                "klt": klt,
+                "fqt": 1,
+                "beg": start.replace("-", ""),
+                "end": end.replace("-", ""),
+            },
+        )
+        data = payload.get("data") or {}
+        rows: list[dict[str, Any]] = []
+        for line in data.get("klines") or []:
+            p = line.split(",")
+            if len(p) < 6:
+                continue
+            rows.append(
+                {
+                    "date": p[0],
+                    "open": _f(p[1]),
+                    "close": _f(p[2]),
+                    "high": _f(p[3]),
+                    "low": _f(p[4]),
+                    "volume": _f(p[5]),
+                }
+            )
+        return DataResult(
+            data={
+                "ticker": info["ticker"],
+                "interval": interval,
+                "bars": rows,
+                "adjusted": True,
+                "source_provider": self.name,
+            },
+            provider=self.name,
+            ticker=info["ticker"],
+            data_type=DataType.PRICE_RANGE,
+            timestamp=datetime.now(tz=timezone.utc),
+        )
+
+    # ── 取数：估值与财务 ──────────────────────────────────────────────────
+    async def _valuation(self, info: dict[str, Any]) -> dict[str, Any]:
+        """最新估值快照：市值 / PE_TTM / PB。
+
+        ``RPT_VALUEANALYSIS_DET`` 是全市场估值表，按代码过滤即可。
+        """
+        rows = await self._datacenter(
+            "RPT_VALUEANALYSIS_DET",
+            {
+                "filter": f'(SECURITY_CODE="{info["code"]}")',
+                "pageSize": 1,
+                "sortColumns": "TRADE_DATE",
+                "sortTypes": -1,
+            },
+        )
+        if not rows:
+            return {}
+        r = rows[0]
+        pe = _f(r.get("PE_TTM"))
+        return {
+            "trade_date": str(r.get("TRADE_DATE") or "")[:10],
+            # 东财 PE_TTM 在亏损时为负 —— 契约要求 pe_ratio 若设置必须为正，
+            # 因此亏损一律置 None（等价「未报告」），不取绝对值、不编造。
+            "pe_ratio": pe if (pe is not None and pe > 0) else None,
+            "pe_ttm_raw": pe,
+            "pb_ratio": _f(r.get("PB_MRQ")),
+            "market_cap": _f(r.get("TOTAL_MARKET_CAP")),
+            "industry": r.get("BOARD_NAME"),
+            # 公司简称。RPT_F10_CORP_BASICINFO 对多数 A 股已不再返回数据
+            # （实测 filter 后 rows 为空），所以名称统一从这张估值表取，
+            # 避免 profile / price 的 company_name 长期为 None。
+            "company_name": r.get("SECURITY_NAME_ABBR"),
+            # 总股本（股）。东财直接给 TOTAL_SHARES，不必用 市值/股价 反推 ——
+            # 反推会把当日股价波动混进股本，且除不尽时产生假精度。
+            "total_shares": _f(r.get("TOTAL_SHARES")),
+        }
+
+    async def _main_indicators(self, info: dict[str, Any]) -> list[dict[str, Any]]:
+        """F10 主要财务指标（按报告期倒序）。"""
+        return await self._datacenter(
+            "RPT_F10_FINANCE_MAINFINADATA",
+            {
+                "filter": f'(SECUCODE="{info["ticker"]}")(REPORT_TYPE="年报")',
+                "pageSize": 8,
+                "sortColumns": "REPORT_DATE",
+                "sortTypes": -1,
+            },
+        )
+
+    async def _statement(self, info: dict[str, Any], report: str) -> list[dict[str, Any]]:
+        """三大报表之一（年报）。report: GINCOME / GBALANCE / GCASHFLOW。"""
+        return await self._datacenter(
+            f"RPT_F10_FINANCE_{report}",
+            {
+                "filter": f'(SECUCODE="{info["ticker"]}")(REPORT_TYPE="年报")',
+                "pageSize": 8,
+                "sortColumns": "REPORT_DATE",
+                "sortTypes": -1,
+            },
+        )
+
+    async def _fetch_financials(self, info: dict[str, Any]) -> DataResult:
+        """组装引擎 NormalizedFinancials 所需的字段。
+
+        并发拉四份数据：主要指标 + 三大报表。任一失败不致命 —— 缺失字段
+        留 None，让引擎走「未报告」路径，而不是用零填充。
+        """
+        results = await asyncio.gather(
+            self._main_indicators(info),
+            self._statement(info, "GINCOME"),
+            self._statement(info, "GBALANCE"),
+            self._statement(info, "GCASHFLOW"),
+            self._valuation(info),
+            return_exceptions=True,
+        )
+        warnings: list[str] = []
+        names = ("主要财务指标", "利润表", "资产负债表", "现金流量表", "估值快照")
+        main, inc, bal, cf, val = (None if isinstance(r, BaseException) else r for r in results)
+        for nm, r in zip(names, results):
+            if isinstance(r, BaseException):
+                warnings.append(f"{nm}不可用：{type(r).__name__}: {r}")
+
+        main_rows = main or []
+        inc_rows = inc or []
+        bal_rows = bal or []
+        cf_rows = cf or []
+
+        main_a = _latest_annual(main_rows)
+        inc_a = _latest_annual(inc_rows)
+        bal_a = _latest_annual(bal_rows)
+        cf_a = _latest_annual(cf_rows)
+
+        revenue = _pick(inc_a, "TOTAL_OPERATE_INCOME", "OPERATE_INCOME")
+        net_income = _pick(inc_a, "PARENT_NETPROFIT")
+        op_income = _pick(inc_a, "OPERATE_PROFIT")
+        ebitda = _derive_ebitda(inc_a, cf_a)
+        if ebitda is None and op_income is not None:
+            # 报表未给折旧摊销时退化为营业利润，并在 warnings 里说明 ——
+            # 引擎 DCF 允许简化口径，但不能让它误以为这是精确 EBITDA。
+            ebitda = op_income
+            warnings.append("现金流量表未提供折旧摊销，EBITDA 以营业利润近似")
+
+        pe_raw = val.get("pe_ttm_raw") if isinstance(val, dict) else None
+        pe = val.get("pe_ratio") if isinstance(val, dict) else None
+        if pe is None and pe_raw is not None and pe_raw <= 0:
+            warnings.append(
+                f"该公司 TTM 归母净利润为负（东财 PE_TTM={pe_raw}），PE 无经济含义，"
+                "已按「未报告」置空；未取绝对值、未编造。"
+            )
+
+        data: dict[str, Any] = {
+            "ticker": info["ticker"],
+            "company_name": val.get("company_name") if isinstance(val, dict) else None,
+            "reporting_currency": "CNY",
+            "quote_currency": "CNY",
+            "revenue": revenue,
+            "net_income": net_income,
+            "ebitda": ebitda,
+            "operating_income": op_income,
+            "gross_margin": _pct(_pick(main_a, "XSMLL")),
+            "operating_margin": _pct(_pick(main_a, "YYLRL")),
+            "net_margin": _pct(_pick(main_a, "JLRL")),
+            "market_cap": val.get("market_cap") if isinstance(val, dict) else None,
+            "shares_outstanding": _shares_outstanding(val),            "pe_ratio": pe,
+            "pb_ratio": val.get("pb_ratio") if isinstance(val, dict) else None,
+            "total_debt": _sum_fields(bal_a, "SHORT_LOAN", "LONG_LOAN", "BOND_PAYABLE", "NONCURRENT_LIAB_1YEAR"),
+            "total_cash": _pick(bal_a, "MONETARYFUNDS"),
+            "total_assets": _pick(bal_a, "TOTAL_ASSETS"),
+            "total_equity": _pick(bal_a, "TOTAL_EQUITY"),
+            "depreciation_amortization": _pick(cf_a, "FA_IR_DEPR"),
+            "operating_cash_flow": _pick(cf_a, "NETCASH_OPERATE"),
+            "capital_expenditure": _pick(cf_a, "CONSTRUCT_LONG_ASSET"),
+            "rd_expense": _pick(inc_a, "RESEARCH_EXPENSE"),
+            "sga_expense": _sum_fields(inc_a, "SALE_EXPENSE", "MANAGE_EXPENSE"),
+            "interest_expense": _pick(inc_a, "FE_INTEREST_EXPENSE", "FINANCE_EXPENSE"),
+            "income_tax_expense": _pick(inc_a, "INCOME_TAX"),
+            "book_value_per_share": _pick(main_a, "BPS"),
+            "trailing_eps": _pick(main_a, "EPSJB"),
+            "return_on_equity": _pct(_pick(main_a, "ROEJQ")),
+            "report_date": _report_date(main_a, inc_a),
+            "source_provider": self.name,
+        }
+        return DataResult(
+            data=data,
+            provider=self.name,
+            ticker=info["ticker"],
+            data_type=DataType.FINANCIALS,
+            timestamp=datetime.now(tz=timezone.utc),
+            warnings=warnings,
+        )
+
+    async def _fetch_forward_estimates(self, info: dict[str, Any]) -> DataResult:
+        """前瞻盈利预测。
+
+        东财的机构一致预期需要付费接口，这里**不提供**。如实返回空结构 +
+        warning，让引擎走「前瞻预测缺失」降级，绝不用 TTM 数据冒充 forward。
+        """
+        return DataResult(
+            data={
+                "ticker": info["ticker"],
+                "estimates": [],
+                "currency": "CNY",
+                "source_provider": self.name,
+            },
+            provider=self.name,
+            ticker=info["ticker"],
+            data_type=DataType.FORWARD_ESTIMATES,
+            timestamp=datetime.now(tz=timezone.utc),
+            warnings=["东方财富一致预期需付费接口，本 provider 未提供前瞻预测（未用 TTM 冒充）"],
+        )
+
+    async def _fetch_dividends(self, info: dict[str, Any]) -> DataResult:
+        """分红历史（东财 F10 分红送配）。"""
+        try:
+            rows = await self._datacenter(
+                "RPT_F10_DIVIDEND",
+                {"filter": f'(SECUCODE="{info["ticker"]}")', "pageSize": 20, "sortColumns": "REPORT_DATE", "sortTypes": -1},
+            )
+        except ProviderError as exc:
+            rows = []
+            logger.debug("分红数据不可用: %s", exc)
+        annual: list[dict[str, Any]] = []
+        for r in rows:
+            dps = _f(r.get("PRETAX_BONUS_RMB"))
+            if dps is None:
+                continue
+            annual.append({"year": str(r.get("REPORT_DATE") or "")[:4], "dps": dps})
+        return DataResult(
+            data={"ticker": info["ticker"], "annual_dividends": annual, "currency": "CNY"},
+            provider=self.name,
+            ticker=info["ticker"],
+            data_type=DataType.DIVIDENDS,
+            timestamp=datetime.now(tz=timezone.utc),
+            warnings=[] if annual else ["东财未返回该股分红记录"],
+        )
+
+    # ── 取数：新闻 / 公告 / 画像 / 同业 ───────────────────────────────────
+    async def _fetch_news(self, info: dict[str, Any], *, limit: int = 10) -> DataResult:
+        """个股新闻（东方财富搜索接口，JSONP）。"""
+        param = {
+            "uid": "",
+            "keyword": info["code"],
+            "type": ["cmsArticleWebOld"],
+            "client": "web",
+            "clientType": "web",
+            "clientVersion": "curr",
+            "param": {
+                "cmsArticleWebOld": {
+                    "searchScope": "default",
+                    "sort": "default",
+                    "pageIndex": 1,
+                    "pageSize": max(limit, 10),
+                    "preTag": "",
+                    "postTag": "",
+                }
+            },
+        }
+        try:
+            payload = await self._get_json(
+                "https://search-api-web.eastmoney.com/search/jsonp",
+                {"cb": "cb", "param": json.dumps(param, ensure_ascii=False)},
+            )
+        except ProviderError as exc:
+            return DataResult(
+                data={"ticker": info["ticker"], "articles": [], "news_items": []},
+                provider=self.name,
+                ticker=info["ticker"],
+                data_type=DataType.NEWS,
+                timestamp=datetime.now(tz=timezone.utc),
+                warnings=[f"新闻接口不可用：{exc}"],
+            )
+        raw = ((payload or {}).get("result") or {}).get("cmsArticleWebOld") or []
+        # 引擎侧 parse_raw_news 读取 data["news_items"]，字段名为
+        # title / source / published / url；这里必须按该契约产出，否则新闻会被
+        # parse_raw_news 静默丢弃（下游催化剂、新闻模块都拿不到数据）。
+        # published 统一转成 ISO-8601 带时区字符串，_parse_datetime 才能解析。
+        articles: list[dict[str, Any]] = []
+        news_items: list[dict[str, Any]] = []
+        for a in raw[:limit]:
+            title = _strip_tags(a.get("title") or "")
+            if not title:
+                continue
+            publisher = a.get("mediaName") or ""
+            link = a.get("url") or ""
+            date = str(a.get("date") or "")[:10]
+            articles.append(
+                {
+                    "title": title,
+                    "summary": _strip_tags(a.get("content") or "")[:300],
+                    "publisher": publisher,
+                    "link": link,
+                    "date": date,
+                }
+            )
+            news_items.append(
+                {
+                    "title": title,
+                    "source": publisher,
+                    "published": f"{date}T00:00:00+00:00" if date else "",
+                    "url": link,
+                    "summary": _strip_tags(a.get("content") or "")[:300],
+                }
+            )
+        return DataResult(
+            data={
+                "ticker": info["ticker"],
+                "articles": articles,
+                "news_items": news_items,
+                "currency": "CNY",
+            },
+            provider=self.name,
+            ticker=info["ticker"],
+            data_type=DataType.NEWS,
+            timestamp=datetime.now(tz=timezone.utc),
+            warnings=[] if articles else ["东财未返回该股新闻"],
+        )
+
+    async def fetch_filings(self, info: dict[str, Any], *, limit: int = 10) -> list[dict[str, Any]]:
+        """交易所/巨潮监管公告（A 股对应 SEC 披露的等价物）。
+
+        单独方法而非 DataType.FILINGS：后者在引擎里绑定 10-K/10-Q/8-K 语义与
+        EDGAR 解析，A 股公告结构不同，混进去会污染下游解析。
+        """
+        try:
+            payload = await self._get_json(
+                "https://np-anotice-stock.eastmoney.com/api/security/ann",
+                {
+                    "page_size": max(limit, 10),
+                    "page_index": 1,
+                    "ann_type": "A",
+                    "client_source": "web",
+                    "stock_list": info["code"],
+                    "f_node": 0,
+                    "s_node": 0,
+                },
+            )
+        except ProviderError as exc:
+            logger.warning("公告接口不可用: %s", exc)
+            return []
+        out: list[dict[str, Any]] = []
+        for a in ((payload or {}).get("data") or {}).get("list") or []:
+            title = a.get("title") or ""
+            art = a.get("art_code") or ""
+            # 公告类型在嵌套的 columns[0].column_name 里，**不是**顶层字段
+            # （实测顶层 column_name 为 None）。取不到就留空，由下游按标题兜底。
+            cols = a.get("columns") or []
+            ann_type = ""
+            if cols and isinstance(cols[0], dict):
+                ann_type = cols[0].get("column_name") or ""
+            out.append(
+                {
+                    "title": title,
+                    "type": ann_type,
+                    "notice_date": str(a.get("notice_date") or "")[:10],
+                    "link": f"https://data.eastmoney.com/notices/detail/{info['code']}/{art}.html" if art else "",
+                }
+            )
+            if len(out) >= limit:
+                break
+        return out
+
+    async def _fetch_profile(self, info: dict[str, Any]) -> DataResult:
+        rows = await self._datacenter(
+            "RPT_F10_CORP_BASICINFO",
+            {"filter": f'(SECUCODE="{info["ticker"]}")', "pageSize": 1},
+        )
+        r = rows[0] if rows else {}
+        val = await self._valuation(info)
+        return DataResult(
+            data={
+                "ticker": info["ticker"],
+                "company_name": r.get("SECURITY_NAME_ABBR") or val.get("company_name"),
+                "industry": val.get("industry") or r.get("EM2016"),
+                "exchange": info["exchange"],
+                "currency": "CNY",
+                "description": r.get("BUSINESS_SCOPE") or "",
+                "employees": _f(r.get("EMP_NUM")),
+                "source_provider": self.name,
+            },
+            provider=self.name,
+            ticker=info["ticker"],
+            data_type=DataType.PROFILE,
+            timestamp=datetime.now(tz=timezone.utc),
+        )
+
+    async def _industry_snapshot(self, board: str, trade_date: str) -> list[dict[str, Any]]:
+        """某个行业在**指定交易日**的估值快照。
+
+        两个坑（都是实测踩出来的，务必保留这两条过滤）：
+
+        1. **不能拉全市场**。``pageSize=500`` 就会 30s 超时 —— 这个接口数据量
+           极大，必须服务端过滤。
+        2. **必须同时按 ``TRADE_DATE`` 过滤**。该表每只股票保留历史估值序列，
+           只按行业过滤时 200 行会被金龙鱼一只票的历史行占满（实测：唯一股票
+           数 = 1）。加上交易日过滤后同一行业返回 26 只唯一股票。
+
+        ``trade_date`` 传空时不过滤日期，但那样会退化到问题 2。
+        """
+        flt = f'(BOARD_NAME="{board}")'
+        if trade_date:
+            flt += f"(TRADE_DATE='{trade_date}')"
+        return await self._datacenter(
+            "RPT_VALUEANALYSIS_DET",
+            {
+                "filter": flt,
+                "pageSize": 500,
+                "sortColumns": "TOTAL_MARKET_CAP",
+                "sortTypes": -1,
+            },
+        )
+
+    async def _fetch_peer_candidates(self, info: dict[str, Any]) -> DataResult:
+        """同业可比候选池。
+
+        结构对齐 ``compute/operators/peer_screen.py`` 的 ``screen_peers``：
+        ``profile`` / ``quotes`` / ``active`` / ``names`` / ``industry_screen`` /
+        ``stock_peers`` / ``sector_screen``。
+
+        筛选规则（确定性、可复核）：同 BOARD_NAME、PE_TTM>0（亏损同行无法进
+        倍数法）、市值在目标 1/20~20 倍内，按市值对数距离取前 N。
+        """
+        target = await self._valuation(info)
+        board = target.get("industry")
+        target_mcap = target.get("market_cap")
+        if not board or not target_mcap:
+            return DataResult(
+                data={"profile": {}, "quotes": {}, "active": [], "names": {}, "industry_screen": [], "stock_peers": [], "sector_screen": []},
+                provider=self.name,
+                ticker=info["ticker"],
+                data_type=DataType.PEER_CANDIDATES,
+                timestamp=datetime.now(tz=timezone.utc),
+                warnings=["无法确定目标所属行业或市值，同业候选为空"],
+            )
+
+        snapshot = await self._industry_snapshot(board, str(target.get("trade_date") or ""))
+        peers: list[dict[str, Any]] = []
+        for r in snapshot:
+            if r.get("BOARD_NAME") != board:
+                continue
+            code = r.get("SECURITY_CODE")
+            if not code or code == info["code"]:
+                continue
+            pe = _f(r.get("PE_TTM"))
+            mcap = _f(r.get("TOTAL_MARKET_CAP"))
+            if pe is None or pe <= 0 or mcap is None or mcap <= 0:
+                continue
+            ratio = mcap / target_mcap
+            if not (1 / 20 <= ratio <= 20):
+                continue
+            peers.append(
+                {
+                    "ticker": f"{code}.{_suffix_for(code)}",
+                    "code": code,
+                    "name": r.get("SECURITY_NAME_ABBR") or "",
+                    "pe_ttm": pe,
+                    "pb_mrq": _f(r.get("PB_MRQ")),
+                    "market_cap": mcap,
+                    "distance": abs(_log(ratio)),
+                }
+            )
+        peers.sort(key=lambda p: p["distance"])
+        peers = peers[:6]
+
+        quotes = {
+            p["ticker"]: {
+                "price": None,
+                "marketCap": p["market_cap"],
+                "peRatioTTM": p["pe_ttm"],
+                "priceToBookRatioTTM": p["pb_mrq"],
+            }
+            for p in peers
+        }
+        names = {p["ticker"]: p["name"] for p in peers}
+        active = [p["ticker"] for p in peers]
+        industry_screen = [
+            {"ticker": p["ticker"], "name": p["name"], "pe": p["pe_ttm"], "mcap": p["market_cap"]}
+            for p in peers
+        ]
+        warnings: list[str] = []
+        if not peers:
+            warnings.append(f"行业「{board}」内未筛到 PE 为正且市值相近的 A 股同行")
+        return DataResult(
+            data={
+                "profile": {"ticker": info["ticker"], "industry": board, "market_cap": target_mcap},
+                "quotes": quotes,
+                "active": active,
+                "names": names,
+                "industry_screen": industry_screen,
+                "stock_peers": [],
+                "sector_screen": [],
+            },
+            provider=self.name,
+            ticker=info["ticker"],
+            data_type=DataType.PEER_CANDIDATES,
+            timestamp=datetime.now(tz=timezone.utc),
+            warnings=warnings,
+        )
+
+
+# ── 纯函数工具 ────────────────────────────────────────────────────────────
+def _f(v: Any) -> float | None:
+    """安全转 float；空串 / None / 非数 → None。"""
+    if v is None or v == "" or v == "-":
+        return None
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    return x if x == x and x not in (float("inf"), float("-inf")) else None
+
+
+def _pick(row: dict[str, Any] | None, *keys: str) -> float | None:
+    """按顺序取第一个有值的字段。"""
+    if not row:
+        return None
+    for k in keys:
+        x = _f(row.get(k))
+        if x is not None:
+            return x
+    return None
+
+
+def _sum_fields(row: dict[str, Any] | None, *keys: str) -> float | None:
+    """求和；全部缺失返回 None（而非 0，避免把「未报告」当成「无债务」）。"""
+    if not row:
+        return None
+    vals = [_f(row.get(k)) for k in keys]
+    present = [v for v in vals if v is not None]
+    return sum(present) if present else None
+
+
+def _pct(v: float | None) -> float | None:
+    """东财百分比（17.5 表示 17.5%）→ 小数（0.175）。"""
+    return None if v is None else v / 100.0
+
+
+def _latest_annual(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """取最新一期（优先年报）。"""
+    if not rows:
+        return None
+    for r in rows:
+        if str(r.get("REPORT_DATE") or "").startswith(tuple(f"{y}-12-31" for y in range(2015, 2100))):
+            return r
+    return rows[0]
+
+
+def _report_date(*rows: dict[str, Any] | None) -> str | None:
+    for r in rows:
+        if r and r.get("REPORT_DATE"):
+            return str(r["REPORT_DATE"])[:10]
+    return None
+
+
+def _derive_ebitda(inc: dict[str, Any] | None, cf: dict[str, Any] | None) -> float | None:
+    """EBITDA = 营业利润 + 折旧摊销（东财现金流量表 FA_IR_DEPR）。"""
+    op = _pick(inc, "OPERATE_PROFIT")
+    da = _pick(cf, "FA_IR_DEPR")
+    if op is None or da is None:
+        return None
+    return op + da
+
+
+def _shares_outstanding(val: Any) -> float | None:
+    """总股本（股），取自估值表的 ``TOTAL_SHARES``。
+
+    早期版本这里恒返回 None，理由是「不该用市值/股价反推」。反推确实不该做，
+    但东财本身就直接给出总股本字段，没有必要放弃这个真实数据 —— 缺了它，
+    引擎的 market_cap_on_live_price 无法把缓存市值重标到实时价，/price 的
+    market_cap 会一直为空。
+    """
+    if not isinstance(val, dict):
+        return None
+    return _f(val.get("total_shares"))
+
+
+def _suffix_for(code: str) -> str:
+    for prefix, _mk, sf in _MARKET_BY_PREFIX:
+        if code.startswith(prefix):
+            return sf
+    return "SZ"
+
+
+def _log(x: float) -> float:
+    import math
+
+    return math.log(x) if x > 0 else 0.0
+
+
+def _strip_tags(s: str) -> str:
+    return re.sub(r"<[^>]+>", "", s or "").strip()
+
+
+def _market_state() -> str:
+    """按北京时间粗判交易时段（A 股 9:30–11:30 / 13:00–15:00）。"""
+    from datetime import timedelta
+
+    now = datetime.now(tz=timezone(timedelta(hours=8)))
+    if now.weekday() >= 5:
+        return "CLOSED"
+    minutes = now.hour * 60 + now.minute
+    if 570 <= minutes <= 690 or 780 <= minutes <= 900:
+        return "REGULAR"
+    if 540 <= minutes < 570:
+        return "PRE"
+    if 900 < minutes <= 960:
+        return "POST"
+    return "CLOSED"
