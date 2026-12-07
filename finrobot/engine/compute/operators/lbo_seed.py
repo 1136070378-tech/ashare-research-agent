@@ -39,6 +39,7 @@ from finrobot.engine.data.industry_defaults import (
     IndustryDefault,
     get_industry_default,
 )
+from finrobot.engine.data.ashare import money_compact
 from finrobot.engine.models.financial import (
     FinancialData,
     HistoricalMetrics,
@@ -113,7 +114,7 @@ def seed_lbo_inputs(
         "quarterly": "quarterly (annualized)",
     }.get(_basis, _basis)
     revenue_base = financials.income.revenue
-    prov["revenue_base"] = f"latest {_basis_word} revenue ${revenue_base / 1e9:.1f}B"
+    prov["revenue_base"] = f"latest {_basis_word} revenue {money_compact(revenue_base, 1)}"
 
     # ----- ltm_ebitda --------------------------------------------------------
     ltm_ebitda = financials.income.ebitda
@@ -124,15 +125,15 @@ def seed_lbo_inputs(
         ltm_ebitda_note = (
             "latest EBITDA unavailable"
             if ltm_ebitda is None
-            else f"latest EBITDA ${ltm_ebitda / 1e9:.1f}B is non-positive"
+            else f"latest EBITDA {money_compact(ltm_ebitda, 1)} is non-positive"
         )
         ltm_ebitda = max(revenue_base * industry.ebitda_pct_revenue, 1.0)
         prov["ltm_ebitda"] = (
-            f"${ltm_ebitda / 1e9:.1f}B ({ltm_ebitda_note};"
+            f"{money_compact(ltm_ebitda, 1)} ({ltm_ebitda_note};"
             f" estimated at the {industry.industry} industry EBITDA margin {industry.ebitda_pct_revenue:.1%})"
         )
     else:
-        prov["ltm_ebitda"] = f"latest {_basis_word} EBITDA ${ltm_ebitda / 1e9:.1f}B"
+        prov["ltm_ebitda"] = f"latest {_basis_word} EBITDA {money_compact(ltm_ebitda, 1)}"
 
     # ----- revenue_growth_rate (constant for LBO model) ---------------------
     # LBO assumes a single steady-state growth rate. Take historical 3y CAGR
@@ -366,18 +367,18 @@ def seed_lbo_inputs(
             if market_ev > 0:
                 ratio = entry_ev_ability / market_ev
                 market_clause = (
-                    f", ~{ratio:.0%} of the current market enterprise value ${market_ev / 1e9:.0f}B"
+                    f", ~{ratio:.0%} of the current market enterprise value {money_compact(market_ev, 0)}"
                 )
                 if ratio < 0.85:
                     market_clause += " — an LBO at today's market price is not feasible"
         prov["cyclical_normalization"] = (
             f"Classified as a commodity-cyclical ({basis_note}) → entry EV and acquisition "
-            f"debt are priced on NORMALIZED through-cycle EBITDA ${entry_ebitda / 1e9:.1f}B "
-            f"(revenue base ${revenue_base / 1e9:.1f}B × normalized EBITDA margin "
+            f"debt are priced on NORMALIZED through-cycle EBITDA {money_compact(entry_ebitda, 1)} "
+            f"(revenue base {money_compact(revenue_base, 1)} × normalized EBITDA margin "
             f"{final_ebitda_margin:.1%}), not the current {phase} LTM EBITDA "
-            f"${ltm_ebitda / 1e9:.1f}B — a sponsor underwrites leverage against sustainable "
+            f"{money_compact(ltm_ebitda, 1)} — a sponsor underwrites leverage against sustainable "
             f"through-cycle earnings, not the current cycle phase. Ability-to-pay entry EV = "
-            f"{entry_ev_ebitda:.1f}× × ${entry_ebitda / 1e9:.1f}B = ${entry_ev_ability / 1e9:.0f}B"
+            f"{entry_ev_ebitda:.1f}× × {money_compact(entry_ebitda, 1)} = {money_compact(entry_ev_ability, 0)}"
             f"{market_clause}."
         )
 

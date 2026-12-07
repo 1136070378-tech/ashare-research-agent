@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from starlette.requests import Request
 
+from finrobot.engine.data.ashare import is_a_share
 from finrobot.engine.data.interface import ProviderError
 from finrobot.engine.data.quote_cache import Quote
 
@@ -491,7 +492,9 @@ async def _signal_prices_usd(
             out[ticker] = price
             continue
         ccy = (quote.currency or "").upper() if quote is not None else ""
-        if ccy == "USD":
+        # A 股：artifact 的 entry/target 与现价同为人民币（计价币种即 CNY，
+        # 见 engine/data/ashare.py），两边一致，不折算。
+        if ccy == "USD" or is_a_share(ticker):
             out[ticker] = price
             continue
         if not ccy:

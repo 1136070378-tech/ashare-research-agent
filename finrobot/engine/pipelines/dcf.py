@@ -30,6 +30,7 @@ from finrobot.engine.compute.operators.dcf import (
     margin_swing,
 )
 from finrobot.engine.compute.operators.dcf_seed import dcf_current_actuals, seed_dcf_inputs
+from finrobot.engine.data.ashare import money, money_compact
 from finrobot.engine.compute.operators.forward_estimates import get_forward_revenue_growth
 from finrobot.engine.compute.coordinators.extractor import normalize_financials_to_usd
 from finrobot.engine.compute.operators.wacc import calculate_wacc
@@ -203,10 +204,12 @@ async def _execute_dcf_calc(
     valid_prices = [
         p for row in sensitivity["implied_prices"] for p in row if p is not None and p > 0
     ]
-    price_range = f"${min(valid_prices):.0f}–${max(valid_prices):.0f}" if valid_prices else "N/A"
+    price_range = (
+        f"{money(min(valid_prices), 0)}–{money(max(valid_prices), 0)}" if valid_prices else "N/A"
+    )
     narrative = (
-        f"DCF implies ${dcf_result.implied_price:.2f} per share. "
-        f"WACC: {dcf_result.wacc:.1%}. EV: ${dcf_result.enterprise_value / 1e9:.1f}B. "
+        f"DCF implies {money(dcf_result.implied_price)} per share. "
+        f"WACC: {dcf_result.wacc:.1%}. EV: {money_compact(dcf_result.enterprise_value, 1)}. "
         f"Sensitivity: {price_range}."
     )
     return StepOutput(text=narrative, structured=dcf_result)

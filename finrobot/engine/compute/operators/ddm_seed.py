@@ -44,6 +44,7 @@ from finrobot.engine.compute.operators.dcf_seed import (
     _pick_with_provenance,
 )
 from finrobot.engine.compute.operators.wacc import adjust_beta_blume
+from finrobot.engine.data.ashare import money
 from finrobot.engine.data.industry_defaults import IndustryDefault, get_industry_default
 from finrobot.engine.primitives.dividend import reconcile_per_share_dividend_to_quote_unit
 from finrobot.engine.primitives.industry import is_balance_sheet_financial, is_bank
@@ -184,12 +185,12 @@ def seed_ddm_inputs(
     if adr_note is not None and reconciled_dps is not None and div_yield is not None:
         dps = reconciled_dps
         prov["dividend_per_share"] = (
-            f"${dps:.2f} (per-ADR DPS = provider dividend_yield {div_yield:.2%} × price "
-            f"${current_price:.2f}; the per-share DPS was on the per-ordinary caliber)"
+            f"{money(dps)} (per-ADR DPS = provider dividend_yield {div_yield:.2%} × price "
+            f"{money(current_price)}; the per-share DPS was on the per-ordinary caliber)"
         )
     elif reconciled_dps is not None and reconciled_dps > 0:
         dps = reconciled_dps
-        prov["dividend_per_share"] = f"${dps:.2f} (provider-reported annualized DPS)"
+        prov["dividend_per_share"] = f"{money(dps)} (provider-reported annualized DPS)"
     else:
         payout_raw = normalized.payout_ratio
         if (
@@ -201,7 +202,7 @@ def seed_ddm_inputs(
         ):
             dps = payout_raw * net_income / shares
             prov["dividend_per_share"] = (
-                f"${dps:.2f} (payout ratio {payout_raw:.1%} × net income ÷ shares; provider did not report DPS directly)"
+                f"{money(dps)} (payout ratio {payout_raw:.1%} × net income ÷ shares; provider did not report DPS directly)"
             )
         else:
             raise ValueError(
@@ -228,7 +229,7 @@ def seed_ddm_inputs(
     ):
         payout = derived_payout
         prov["payout_ratio"] = (
-            f"{payout:.1%} (self-derived DPS ${dps:.2f} ÷ EPS ${eps:.2f}; provider "
+            f"{payout:.1%} (self-derived DPS {money(dps)} ÷ EPS {money(eps)}; provider "
             f"reported {provider_payout:.1%} but disagrees by "
             f"{abs(provider_payout - derived_payout) * 100:.0f}pp — using the ratio "
             f"self-consistent with this report's DPS/EPS)"
@@ -408,13 +409,13 @@ def seed_ddm_inputs(
     prov["equity_risk_premium"] = f"{equity_risk_premium:.1%} (Damodaran implied ERP)"
     prov["terminal_growth_rate"] = f"{terminal_growth_rate:.1%} (long-run US nominal GDP growth)"
     prov["shares_outstanding"] = f"current shares outstanding {shares / 1e9:.2f}B shares"
-    prov["current_price"] = f"current share price ${current_price:.2f}"
+    prov["current_price"] = f"current share price {money(current_price)}"
 
     if roe is not None:
         prov["return_on_equity"] = f"{roe:.1%} (provider-reported ROE)"
     if book_value_per_share is not None and book_value_per_share > 0:
         prov["book_value_per_share"] = (
-            f"${book_value_per_share:.2f} (provider-reported book value per share)"
+            f"{money(book_value_per_share)} (provider-reported book value per share)"
         )
 
     # Clamp to DDMInputs Field bounds before constructing so an industry-fallback

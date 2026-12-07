@@ -22,6 +22,7 @@ from finrobot.engine.primitives.historical_valuation import HistoricalMetricName
 from finrobot.engine.primitives.industry import is_balance_sheet_financial, is_commodity_cyclical
 from finrobot.engine.compute.operators.multiples import current_ev_ebitda
 from finrobot.engine.compute.operators.valuation_aggregator import aggregate_valuation
+from finrobot.engine.data.ashare import is_a_share
 from finrobot.engine.data.cache import cached_fetch
 from finrobot.engine.data.historical_loaders import (
     classify_band,
@@ -166,6 +167,7 @@ async def _forward_financials(
         trailing_net_income_usd=trailing_ni_usd,
         trailing_revenue_usd=trailing_rev_usd,
         trailing_eps_usd=trailing_eps_usd,
+        a_share=is_a_share(ticker),
     )
     forward = await _forward_to_usd(forward, ticker, data_layer, fmp_api_key=fmp_api_key)
     if forward.fiscal_period is not None:
@@ -267,7 +269,8 @@ async def _forward_to_usd(
         return forward
 
     reporting_ccy = getattr(fin, "reporting_currency", "USD").upper()
-    if reporting_ccy == "USD":
+    # A 股：计价币种就是 CNY，不折算（见 engine/data/ashare.py）。
+    if reporting_ccy == "USD" or is_a_share(ticker):
         return forward
 
     # Lazy: fx pulls yfinance; kept off the cold-start import path (test_cold_import).

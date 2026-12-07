@@ -16,6 +16,7 @@ Key formula notes:
 import logging
 from typing import Any
 
+from finrobot.engine.data.ashare import money_compact
 from finrobot.engine.models.financial import LBOInputs, LBOResult, LBOYear
 
 logger = logging.getLogger(__name__)
@@ -112,17 +113,17 @@ def _calculate_lbo_core(inputs: LBOInputs) -> LBOResult:
                 "current-LTM basis to sustainable through-cycle earnings"
             )
         capital_structure_warning = (
-            f"Cyclical entry normalization: the entry EV (${entry_ev / 1e6:.0f}M) and "
+            f"Cyclical entry normalization: the entry EV ({money_compact(entry_ev, 0)}) and "
             f"acquisition debt are priced on the NORMALIZED through-cycle EBITDA "
-            f"(${entry_ebitda / 1e6:.0f}M), not the current LTM EBITDA "
-            f"(${inputs.ltm_ebitda / 1e6:.0f}M) — a sponsor underwrites leverage against "
+            f"({money_compact(entry_ebitda, 0)}), not the current LTM EBITDA "
+            f"({money_compact(inputs.ltm_ebitda, 0)}) — a sponsor underwrites leverage against "
             f"sustainable through-cycle earnings, not the current cycle phase; "
             f"{phase_clause}. " + capital_structure_warning
         )
     if entry_equity <= 0:
         capital_structure_warning = (
-            f"Entry equity is non-positive (entry EV ${entry_ev / 1e6:.0f}M − entry debt "
-            f"${entry_debt / 1e6:.0f}M = ${entry_equity / 1e6:.0f}M): debt ≥ enterprise "
+            f"Entry equity is non-positive (entry EV {money_compact(entry_ev, 0)} − entry debt "
+            f"{money_compact(entry_debt, 0)} = {money_compact(entry_equity, 0)}): debt ≥ enterprise "
             f"value, an impossible LBO structure. MOIC / IRR are UNDEFINED (not a total "
             f"loss) — the leverage multiple ({inputs.leverage_multiple:.1f}×) exceeds the entry "
             f"multiple ({inputs.entry_ev_ebitda:.1f}×). " + capital_structure_warning
@@ -135,9 +136,9 @@ def _calculate_lbo_core(inputs: LBOInputs) -> LBOResult:
         capital_structure_warning = (
             f"LBO NOT self-financing as modeled: projected levered free cash flow is "
             f"negative across the {inputs.holding_period_years}-year hold (cumulative "
-            f"${cumulative_fcf / 1e6:.0f}M), so the revolver funds the shortfall every year "
-            f"and net debt RISES from ${entry_debt / 1e6:.0f}M at entry to "
-            f"${remaining_debt / 1e6:.0f}M at exit rather than amortizing. The modeled MOIC / "
+            f"{money_compact(cumulative_fcf, 0)}), so the revolver funds the shortfall every year "
+            f"and net debt RISES from {money_compact(entry_debt, 0)} at entry to "
+            f"{money_compact(remaining_debt, 0)} at exit rather than amortizing. The modeled MOIC / "
             f"IRR are therefore NOT the product of operating deleveraging — they depend "
             f"entirely on the {inputs.exit_ev_ebitda:.1f}× exit multiple applied to a larger, "
             f"debt-financed EBITDA base. A sponsor could not underwrite this structure at "

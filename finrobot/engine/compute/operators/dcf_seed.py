@@ -25,6 +25,7 @@ import statistics
 from typing import Final
 
 from finrobot.engine.compute.operators.wacc import adjust_beta_blume
+from finrobot.engine.data.ashare import money_compact
 from finrobot.engine.primitives.industry import commodity_cyclical_basis, is_bank
 from finrobot.engine.data.industry_defaults import (
     IndustryDefault,
@@ -961,8 +962,8 @@ def seed_dcf_inputs(
     if total_debt is not None and total_debt > 0 and market_cap > 0:
         debt_ratio = total_debt / (total_debt + market_cap)
         prov["debt_ratio"] = (
-            f"{debt_ratio:.1%} (total debt ${total_debt / 1e9:.1f}B / "
-            f"(debt + market cap ${market_cap / 1e9:.1f}B))"
+            f"{debt_ratio:.1%} (total debt {money_compact(total_debt, 1)} / "
+            f"(debt + market cap {money_compact(market_cap, 1)}))"
         )
     else:
         debt_ratio = industry.debt_ratio
@@ -994,12 +995,12 @@ def seed_dcf_inputs(
             if value is None
         )
         prov["net_debt"] = (
-            f"${net_debt / 1e9:+.1f}B ({missing} not disclosed; missing item treated as 0 — net debt may be understated)"
+            f"{money_compact(net_debt, 1)} ({missing} not disclosed; missing item treated as 0 — net debt may be understated)"
         )
     else:
         prov["net_debt"] = (
-            f"${net_debt / 1e9:+.1f}B "
-            f"(total debt − cash = {nd_debt / 1e9:.1f}B − {nd_cash / 1e9:.1f}B)"
+            f"{money_compact(net_debt, 1)} "
+            f"(total debt − cash = {money_compact(nd_debt, 1)} − {money_compact(nd_cash, 1)})"
         )
 
     # Disclose any construction-time modelling clamp that binds, so provenance

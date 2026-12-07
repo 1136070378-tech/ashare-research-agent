@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 
 from finrobot.artifact.models import ArtifactSummary
 from finrobot.engine.compute.operators.signal import compute_signal
+from finrobot.engine.data.ashare import is_a_share
 from finrobot.engine.data.interface import ProviderError
 from finrobot.engine.data.layer import DataLayer
 from finrobot.engine.data.types import DataType
@@ -129,7 +130,9 @@ async def _fetch_quotes(tickers: Iterable[str], data_layer: DataLayer) -> dict[s
         # ADRs (quote=USD) are a strict no-op. On an FX miss the price is dropped
         # so the signal stays None, never a mixed-currency fabrication.
         quote_ccy = (getattr(result, "quote_currency", "USD") or "USD").upper()
-        if quote_ccy == "USD":
+        # A 股：artifact 的 entry/target 与现价同为人民币（计价币种即 CNY，
+        # 见 engine/data/ashare.py），两边一致，不需要也不应该折成美元。
+        if quote_ccy == "USD" or is_a_share(ticker):
             return price
         try:
             rate = await data_layer.fx_rate_to_usd(quote_ccy)

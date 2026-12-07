@@ -39,6 +39,13 @@ from finrobot.engine.compute.operators.xbrl_aligned_comps import (
     override_company_with_xbrl,
 )
 from finrobot.engine.data.interface import ProviderError
+from finrobot.engine.data.ashare import (
+    CJK_UNIT_CURRENCIES,
+    currency_symbol,
+    current_pricing_currency,
+    is_a_share,
+    money_compact,
+)
 from finrobot.engine.compute.operators.forward_estimates import (
     ForwardFinancials,
     get_forward_financials,
@@ -107,16 +114,21 @@ def fmt_market_cap(value: float | None) -> str:
     """
     if value is None:
         return _WHITELIST_NA
+    code = current_pricing_currency()
+    # 中文币种走「万亿/亿/万」，与正文、表格、artifact 同一口径。
+    if code in CJK_UNIT_CURRENCIES:
+        return money_compact(value)
+    sym = currency_symbol(code)
     abs_v = abs(value)
     if abs_v >= 1e12:
-        return f"${value / 1e12:.2f}T"
+        return f"{sym}{value / 1e12:.2f}T"
     if abs_v >= 1e9:
-        return f"${value / 1e9:.2f}B"
+        return f"{sym}{value / 1e9:.2f}B"
     if abs_v >= 1e6:
-        return f"${value / 1e6:.2f}M"
+        return f"{sym}{value / 1e6:.2f}M"
     if abs_v >= 1e3:
-        return f"${value / 1e3:.1f}K"
-    return f"${value:,.0f}"
+        return f"{sym}{value / 1e3:.1f}K"
+    return f"{sym}{value:,.0f}"
 
 
 def _find_target_financial_data(structured_context: dict[str, object]) -> FinancialData | None:
@@ -359,6 +371,7 @@ async def _enrich_company_forward(
             trailing_net_income_usd=company.net_income,
             trailing_revenue_usd=company.revenue,
             trailing_eps_usd=trailing_eps_usd,
+            a_share=is_a_share(company.ticker),
         )
         company.forward_eps = _fwd.forward_eps
         if _fwd.forward_net_income and company.market_cap > 0:
@@ -731,6 +744,7 @@ async def execute_financial_data_step(
             trailing_net_income_usd=financial_data.income.net_income,
             trailing_revenue_usd=financial_data.income.revenue,
             trailing_eps_usd=_target_trailing_eps,
+            a_share=is_a_share(ticker),
         )
     except (ProviderError, ValueError, KeyError, TypeError) as _fwd_err:
         logger.debug("forward estimates unavailable for %s: %s", ticker, _fwd_err)

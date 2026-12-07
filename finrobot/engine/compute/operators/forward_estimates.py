@@ -159,6 +159,7 @@ def get_forward_financials(
     trailing_net_income_usd: float | None = None,
     trailing_revenue_usd: float | None = None,
     trailing_eps_usd: float | None = None,
+    a_share: bool = False,
 ) -> ForwardFinancials:
     """Resolve every forward financial number for one ticker.
 
@@ -199,12 +200,29 @@ def get_forward_financials(
             leaks; ``epsAvg`` against a clean USD trailing EPS exposes the mismatch.
             None leaves the EPS leg inert (legacy callers, or a loss-making /
             share-less issuer).
+        a_share: True 表示标的为 A 股。此时**不做任何前瞻预测**（既不用 FMP，
+            也不降级到 yfinance），直接返回 unavailable —— 见函数体内注释。
 
     Returns:
         ForwardFinancials with whatever could be filled and a Chinese-language
         warning list explaining each None.
     """
     warnings: list[str] = []
+
+    # A 股：既没有 FMP 一致预期（美股数据源），也不该降级到 yfinance
+    # ``forwardEps`` —— Yahoo 对 A 股的覆盖极不稳定，且它的 forward EPS 口径
+    # 与 A 股财报披露不同，用它冒充「分析师一致预期」会把一个不可核验的数字
+    # 写进前瞻 P/E。东方财富的一致预期在付费接口，本项目不提供。
+    #
+    # 因此这里如实返回 unavailable，并明确说明「不是抓取失败，而是免费数据源
+    # 不提供」，让下游隐藏前瞻倍数行而不是降级出一个假数字。
+    if a_share:
+        return _unavailable(
+            ticker,
+            "A 股前瞻盈利预测未提供：东方财富机构一致预期为付费接口，"
+            "本项目不接入；亦不降级到 yfinance（其 A 股 forward EPS 口径不可核验）。"
+            "前瞻 P/E、EV/EBITDA 行按「无数据」隐藏，未用 TTM 冒充 forward。",
+        )
 
     if fmp_analyst_estimates is not None:
         fmp_result = _from_fmp(ticker, fmp_analyst_estimates, warnings, as_of or date.today())
@@ -465,9 +483,11 @@ def _from_fmp(
     """
     rows = fmp.get("rows") if isinstance(fmp, dict) else fmp
     if not isinstance(rows, list) or not rows:
-        return _unavailable(
-            ticker, "FMP analyst-estimates returned empty — degraded to yfinance forward EPS"
-        )
+        # 注意措辞：这里只说明「FMP 没给出一致预期」。是否真的降级到 yfinance
+        # 由调用方决定（``yf_info`` 为空时并不会降级），所以不能在这里断言
+        # "degraded to yfinance forward EPS" —— 那会让一个根本没发生的降级被
+        # 写进报告。
+        return _unavailable(ticker, "FMP analyst-estimates returned empty — 无可用一致预期")
 
     chosen, period_warning = _select_forward_row(rows, as_of)
     if chosen is None:

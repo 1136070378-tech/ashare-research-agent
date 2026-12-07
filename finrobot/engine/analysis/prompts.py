@@ -26,6 +26,7 @@ from finrobot.engine.compute.operators.multiples import (
     fcf_yield,
 )
 from finrobot.engine.compute.operators.cyclical_peers import screen_peers_with_cyclical
+from finrobot.engine.data.ashare import money_compact
 from finrobot.engine.data.interface import ProviderError
 from finrobot.engine.data.layer import DataLayer
 from finrobot.engine.data.normalize.contracts import NormalizedFinancials
@@ -40,17 +41,7 @@ def _fmt_num(value: float | int | None, decimals: int = 1) -> str:
     """Format a number with magnitude suffix (B/M/K) for prompt tables."""
     if value is None:
         return "N/A"
-    abs_val = abs(value)
-    sign = "-" if value < 0 else ""
-    if abs_val >= 1e12:
-        return f"{sign}${abs_val / 1e12:,.{decimals}f}T"
-    if abs_val >= 1e9:
-        return f"{sign}${abs_val / 1e9:,.{decimals}f}B"
-    if abs_val >= 1e6:
-        return f"{sign}${abs_val / 1e6:,.{decimals}f}M"
-    if abs_val >= 1e3:
-        return f"{sign}${abs_val / 1e3:,.{decimals}f}K"
-    return f"{sign}${abs_val:,.{decimals}f}"
+    return money_compact(value, decimals)
 
 
 def _fmt_pct(value: float | None, decimals: int = 1) -> str:

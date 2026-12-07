@@ -522,6 +522,12 @@ async def normalize_peer_to_usd(
     canonical USD using today's spot FX. No-op fast path when both currency
     tags are already USD — the common case for US peers.
 
+    **A 股例外（人民币计价）**：A 股的 reporting 与 quote 本来就同为 CNY，已经
+    是单一币种。折算成 USD 只会把一个汇率误差引进每一个倍数，并让报告出现
+    「人民币财报 × 美元目标价」的混用 —— 这正是用户要求消除的口径问题。因此
+    A 股**保持 CNY 原值返回**，币种标签也保持 CNY，由 artifact 层按 CNY 打符号
+    与金额单位。
+
     ``fmp_api_key`` is forwarded to the FX layer as a fallback source so a
     yfinance rate-limit storm doesn't drop an otherwise-fetchable foreign peer.
 
@@ -530,6 +536,10 @@ async def normalize_peer_to_usd(
     ``analyze competitors`` path normalize peers through the identical FX recipe
     — there is exactly one comps normalization path, never two (BUG-016).
     """
+    from finrobot.engine.data.ashare import is_a_share
+
+    if is_a_share(company.ticker):
+        return company
     if company.reporting_currency == "USD" and company.quote_currency == "USD":
         return company
     # Lazy: fx pulls yfinance; kept off the cold-start import path (test_cold_import).
@@ -566,7 +576,14 @@ async def normalize_financials_to_usd(
 
     ``fmp_api_key`` is forwarded to the FX layer as a fallback source so a
     yfinance rate-limit storm doesn't strand an otherwise-fetchable foreign rate.
+
+    **A 股例外（人民币计价）**：与 :func:`normalize_peer_to_usd` 同理，A 股
+    reporting==quote==CNY 已是单一币种，不折算 —— 见该函数注释。
     """
+    from finrobot.engine.data.ashare import is_a_share
+
+    if is_a_share(financials.ticker):
+        return financials
     if financials.reporting_currency == "USD" and financials.quote_currency == "USD":
         return financials
     # Lazy: fx pulls yfinance; kept off the cold-start import path (test_cold_import).

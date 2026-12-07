@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from finrobot.artifact.summary_extractor import extract_entry_price, extract_target_price
+from finrobot.engine.data.ashare import money
 from finrobot.engine.models.numeric_claim import Finding
 from finrobot.engine.models.reconcile_tolerances import NARRATIVE_DRIFT_TOLERANCE
 from finrobot.engine.models.valuation_thresholds import (
@@ -163,7 +164,7 @@ def _clause_c1b_method_span(artifact: "Artifact") -> Finding | None:
         check="contract_c1b_method_span",
         severity="blocked_field",
         evidence=(
-            f"valuation methods span {span:.2g}x (min ${lo:.2f}, max ${hi:.2f}) — "
+            f"valuation methods span {span:.2g}x (min {money(lo)}, max {money(hi)}) — "
             f"above the {METHOD_CORROBORATION_SPAN_K:.0f}x corroboration limit; "
             f"no honest blended point exists, withholding the target {target:.2f}"
         ),
@@ -179,7 +180,8 @@ def _clause_c1b_method_span(artifact: "Artifact") -> Finding | None:
 # Trailing ``\d+`` (vs the spec's single ``\d``) captures the WHOLE malformed run
 # so the evidence names the real token ($2172.062.06), not a truncated prefix —
 # detection semantics are unchanged (a match still needs $ + two decimal points).
-_DOUBLE_DECIMAL_RE = re.compile(r"\$\d[\d,]*\.\d{2}\d*\.\d+")
+# 符号类同时认 ¥ 与 $（A 股以人民币计价；只认 $ 会让 C2 在 A 股上静默失效）。
+_DOUBLE_DECIMAL_RE = re.compile(r"[¥$]\d[\d,]*\.\d{2}\d*\.\d+")
 
 
 def _clause_c2_double_decimal(artifact: "Artifact") -> Finding | None:
@@ -224,14 +226,14 @@ def _iter_strings(obj: Any) -> Iterator[str]:
 # optional thousands separators / decimals). Replicated here, not imported, to
 # keep the contract off the pipeline layer (Q4 red line); it is a regex literal,
 # not a numeric threshold.
-_DOLLAR_RE = re.compile(r"\$\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)")
+_DOLLAR_RE = re.compile(r"[¥$]\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)")
 
 # A conclusion cue immediately preceding a $-amount marks it as the BASIS's stated
 # conclusion (vs a per-method mid the basis merely cites). Only a cue-anchored
 # amount is compared to the headline — this is the false-positive guard: no cue,
 # no comparison (we never guess which of several cited $-amounts is the verdict).
 _CONCLUSION_CUE_RE = re.compile(
-    r"(?:→|price\s+target|target|目标价|目标)\s*[:：]?\s*\$\s?"
+    r"(?:→|price\s+target|target|目标价|目标)\s*[:：]?\s*[¥$]\s?"
     r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)",
     re.IGNORECASE,
 )
@@ -267,7 +269,7 @@ def _clause_c3_basis_matches_headline(artifact: "Artifact") -> Finding | None:
                 check="contract_c3_basis_headline_desync",
                 severity="blocked_field",
                 evidence=(
-                    f"basis conclusion amount ${amount:.2f} (after '{match.group(0).strip()}') "
+                    f"basis conclusion amount {money(amount)} (after '{match.group(0).strip()}') "
                     f"contradicts the headline price_target {target:.2f}"
                 ),
             )

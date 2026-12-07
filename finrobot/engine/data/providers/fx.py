@@ -160,15 +160,37 @@ async def _fmp_fx_rate_to_usd(from_ccy: str, api_key: str) -> float | None:
     return None
 
 
+async def _open_er_api_rate_to_usd(from_ccy: str) -> float | None:
+    """``from_ccy`` → USD via the key-less open.er-api.com endpoint.
+
+    Last-resort source for markets yfinance has no FX ticker for. The endpoint
+    quotes everything against USD, so the rate is inverted from the ``USD→ccy``
+    figure it returns. Daily granularity, no key, no quota header to honour.
+    Returns ``None`` on any failure so the caller can keep degrading.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.get("https://open.er-api.com/v6/latest/USD")
+        if resp.status_code != 200:
+            return None
+        rates = (resp.json() or {}).get("rates") or {}
+        per_usd = rates.get(from_ccy.upper())
+        if not per_usd or per_usd <= 0:
+            return None
+        return 1.0 / float(per_usd)
+    except Exception as exc:  # noqa: BLE001 — degrade, never raise
+        logger.warning("open.er-api FX %s→USD failed: %s", from_ccy, exc)
+        return None
+
+
 async def fetch_fx_rate_to_usd(from_ccy: str, *, fmp_api_key: str | None = None) -> float:
     """Fetch today's spot FX rate to convert ``from_ccy`` → USD.
 
-    Returns 1.0 when ``from_ccy`` is already USD (no-op fast path). yfinance is
-    tried first; on failure (commonly a shared-budget 429 storm) FMP is consulted
-    when ``fmp_api_key`` is supplied. Raises :class:`ProviderError` only when BOTH
-    sources return no usable quote — the caller is expected to drop the affected
-    peer from the comp set rather than fall back to ``1.0`` and silently mis-state
-    the multiples.
+    Returns 1.0 when ``from_ccy`` is already USD (no-op fast path). Sources are
+    tried in order: yfinance → FMP (when a key is supplied) → open.er-api.com
+    (key-less). Raises :class:`ProviderError` only when ALL sources return no
+    usable quote — the caller is expected to drop the affected peer from the comp
+    set rather than fall back to ``1.0`` and silently mis-state the multiples.
 
     Backed by a short-TTL in-process cache + per-currency single-flight (see the
     module-level cache notes), so a comps fan-out reads each currency's spot once
@@ -195,9 +217,9 @@ async def fetch_fx_rate_to_usd(from_ccy: str, *, fmp_api_key: str | None = None)
 
 
 async def _fetch_fx_rate_to_usd_uncached(src: str, fmp_api_key: str | None) -> float:
-    """yfinance spot → FMP fallback → raise. The network body of
-    :func:`fetch_fx_rate_to_usd`, which wraps it in the TTL cache + single-flight.
-    ``src`` is already upper-cased and known not to be USD."""
+    """yfinance spot → FMP fallback → open.er-api fallback → raise. The network
+    body of :func:`fetch_fx_rate_to_usd`, which wraps it in the TTL cache +
+    single-flight. ``src`` is already upper-cased and known not to be USD."""
     ticker = _fx_ticker(src, "USD")
     rate = await asyncio.to_thread(_yf_spot, ticker)
     if rate is not None:
@@ -211,8 +233,19 @@ async def _fetch_fx_rate_to_usd_uncached(src: str, fmp_api_key: str | None) -> f
             )
             return fmp_rate
 
+    er_rate = await _open_er_api_rate_to_usd(src)
+    if er_rate is not None:
+        logger.info(
+            "FX %s→USD via open.er-api fallback (yfinance %s unavailable): %.6f",
+            src,
+            ticker,
+            er_rate,
+        )
+        return er_rate
+
     raise ProviderError(
         f"No spot FX quote for {src}→USD from yfinance ({ticker})"
-        + (" or FMP" if fmp_api_key else "")
+        + (", FMP" if fmp_api_key else "")
+        + " or open.er-api"
         + f" — needed to normalize {src} financials to USD"
     )

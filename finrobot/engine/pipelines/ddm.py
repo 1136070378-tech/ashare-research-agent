@@ -26,6 +26,7 @@ from pydantic_ai import Agent
 
 from finrobot.engine.compute.operators.ddm import calculate_ddm, calculate_ddm_sensitivity
 from finrobot.engine.compute.operators.ddm_seed import seed_ddm_inputs
+from finrobot.engine.data.ashare import money
 from finrobot.engine.compute.operators.fx_normalize import normalize_financialdata_to_usd
 from finrobot.engine.data.interface import ProviderError
 from finrobot.engine.data.providers.fx import fetch_fx_rate_to_usd
@@ -122,7 +123,12 @@ async def _execute_ddm_seed(
     fmp_api_key = getattr(deps.settings, "fmp_api_key", None)
     reporting_src = financial_data.reporting_currency.upper()
     quote_src = financial_data.quote_currency.upper()
-    if reporting_src != "USD" or quote_src != "USD":
+    # A 股：reporting==quote==CNY 已是单一币种，不折算（人民币计价）。
+    # 折算只会把汇率误差引进每股股利与每股净资产，并让 DDM 输出的每股价值
+    # 变成美元、与人民币现价无法比较。
+    from finrobot.engine.data.ashare import is_a_share as _is_a_share
+
+    if not _is_a_share(ticker) and (reporting_src != "USD" or quote_src != "USD"):
         reporting_rate = (
             1.0
             if reporting_src == "USD"
@@ -235,14 +241,16 @@ async def _execute_ddm_calc(
     all_prices = [
         p for row in sensitivity["implied_prices"] for p in row if p is not None and p > 0
     ]
-    price_range = f"${min(all_prices):.0f}–${max(all_prices):.0f}" if all_prices else "N/A"
+    price_range = (
+        f"{money(min(all_prices), 0)}–{money(max(all_prices), 0)}" if all_prices else "N/A"
+    )
 
     # Build narrative
     upside = ddm_result.upside
     direction = "upside" if upside >= 0 else "downside"
     narrative = (
-        f"DDM implies ${ddm_result.equity_value_per_share:.2f} per share "
-        f"({abs(upside):.1%} {direction} vs ${inputs.current_price:.2f}). "
+        f"DDM implies {money(ddm_result.equity_value_per_share)} per share "
+        f"({abs(upside):.1%} {direction} vs {money(inputs.current_price)}). "
         f"Cost of equity: {ddm_result.cost_of_equity:.1%}. "
         f"Terminal growth: {inputs.terminal_growth_rate:.1%}. "
         f"Sensitivity range: {price_range}."

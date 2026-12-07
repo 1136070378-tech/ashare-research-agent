@@ -12,6 +12,7 @@ from pydantic_ai import Agent
 from pydantic_ai.exceptions import AgentRunError
 
 from finrobot.engine.data.interface import ProviderError
+from finrobot.engine.data.ashare import is_a_share, money, money_compact
 from finrobot.engine.data.types import DataType
 from finrobot.engine.deps import FinRobotDeps
 from finrobot.engine.models.financial import (
@@ -130,6 +131,22 @@ async def _fetch_optional_sec(
     data_type: DataType,
     **kwargs: Any,
 ) -> dict[str, Any]:
+    # A 股没有 SEC 披露。10-K/10-Q/8-K/XBRL/Form 4/13F/DEF 14A/SC 13D/SOX-302
+    # 是美国证券法下的表单类型，A 股对应的是交易所公告（巨潮/沪深北披露），
+    # 结构完全不同 —— 强行去 SEC 拉 A 股代码只会得到一串
+    # 「Data unavailable (002195 / filings_10k): all data sources failed」，
+    # 那是噪音不是信息：它既不代表数据质量有问题，也会把真正需要关注的降级
+    # 淹没掉。这里直接短路，标记为「不适用」而非「失败」，下游据此决定是否
+    # 走 A 股公告替代路径（见 _execute_data_collection_with_sec）。
+    if is_a_share(ticker):
+        logger.info("跳过 %s：%s 为 A 股，无 SEC 披露体系", data_type.name, ticker)
+        return {
+            "available": False,
+            "not_applicable": True,
+            "reason": "a_share_no_sec_filings",
+            "warnings": [],
+        }
+
     # Optional data must never freeze (slow edgartools) or kill (raised
     # ConnectTimeout) the research run: bound the wait and swallow failures
     # into a degraded payload. Note asyncio.wait_for cancels OUR await but
@@ -196,14 +213,28 @@ async def _execute_data_collection_with_sec(
         xbrl_task,
     )
 
-    structured_context["sec_filings"] = {
-        "10k": tenk,
-        "10q_history": tenq.get("quarterly_filings", []),
-        "8k_events": eightk.get("events", []),
-    }
+    # A 股：SEC 表单体系不存在，改挂交易所/巨潮监管公告 —— 这是 A 股披露的
+    # 真正等价物（定期报告、业绩预告、重大事项）。同时把 sec_filings 标记为
+    # ``a_share`` 口径，让下游催化/摘要知道这里放的不是 10-K/8-K。
+    a_share = is_a_share(ticker)
+    if a_share:
+        structured_context["sec_filings"] = {
+            "10k": tenk,
+            "10q_history": [],
+            "8k_events": [],
+            "a_share_announcements": await _fetch_a_share_announcements(deps, ticker),
+            "caliber": "a_share",
+        }
+    else:
+        structured_context["sec_filings"] = {
+            "10k": tenk,
+            "10q_history": tenq.get("quarterly_filings", []),
+            "8k_events": eightk.get("events", []),
+        }
     structured_context["xbrl_facts_raw"] = xbrl
     structured_context["xbrl_facts_snapshot"] = xbrl_concept_snapshot(xbrl)
 
+    # A 股的 SEC 短路返回空 warnings（不适用 ≠ 失败），这里自然不会产生噪音。
     sec_warnings = [
         warning for payload in (tenk, tenq, eightk, xbrl) for warning in payload.get("warnings", [])
     ]
@@ -213,6 +244,37 @@ async def _execute_data_collection_with_sec(
                 financial_output.structured.warnings.append(warning)
 
     return financial_output
+
+
+async def _fetch_a_share_announcements(
+    deps: FinRobotDeps, ticker: str, *, limit: int = 10
+) -> list[dict[str, Any]]:
+    """A 股监管公告（交易所/巨潮）—— SEC filings 在 A 股口径下的等价物。
+
+    走东财 provider 的 ``fetch_filings``（独立方法而非 DataType.FILINGS：后者
+    在引擎里绑定 10-K/10-Q/8-K 语义与 EDGAR 解析，A 股公告结构不同，混进去会
+    污染下游解析）。任何失败返回空列表 —— 公告是补充上下文，绝不能因此让
+    data_collection 这个 critical step 失败。
+    """
+    from finrobot.engine.data.providers.eastmoney_provider import (
+        EastMoneyProvider,
+        parse_a_share,
+    )
+
+    info = parse_a_share(ticker)
+    if info is None:
+        return []
+    provider = next(
+        (p for p in deps.data_layer._providers if isinstance(p, EastMoneyProvider)),  # noqa: SLF001
+        None,
+    )
+    if provider is None:
+        return []
+    try:
+        return await provider.fetch_filings(info, limit=limit)
+    except (ProviderError, OSError, ValueError, KeyError, TypeError) as exc:
+        logger.warning("A 股公告获取失败 %s: %s", ticker, exc)
+        return []
 
 
 # 8-K item codes that are filing mechanics / recurring disclosures, not discrete
@@ -451,8 +513,15 @@ async def _execute_ownership_governance_analysis(
     # Populate degraded_reasons based on what _fetch_optional_sec returned.
     # "available": False means the provider returned an error payload.
     # Empty list/None after a successful fetch means no recent filings exist.
+    #
+    # A 股短路返回 ``not_applicable``（SEC 体系不存在），必须与「抓取失败」区分
+    # 开：把 A 股标成 fetch_error 会让报告谎称数据源故障，而真相是这套披露
+    # 制度在 A 股根本不适用。
+    not_applicable = bool(insider.get("not_applicable"))
     if "insider_transactions" in analysis.degraded_sections:
-        if insider.get("available") is False:
+        if not_applicable:
+            analysis.degraded_reasons["insider_transactions"] = "not_applicable_a_share"
+        elif insider.get("available") is False:
             error_str = str(insider.get("error", "")).lower()
             if "identity" in error_str or "cik" in error_str or "not found" in error_str:
                 analysis.degraded_reasons["insider_transactions"] = "identity_missing"
@@ -461,8 +530,15 @@ async def _execute_ownership_governance_analysis(
         else:
             analysis.degraded_reasons["insider_transactions"] = "no_recent_filings"
 
+    if "institutional_holdings" in analysis.degraded_sections:
+        analysis.degraded_reasons["institutional_holdings"] = (
+            "not_applicable_a_share" if not_applicable else "no_recent_filings"
+        )
+
     if "proxy_compensation" in analysis.degraded_sections:
-        if proxy.get("available") is False:
+        if not_applicable:
+            analysis.degraded_reasons["proxy_compensation"] = "not_applicable_a_share"
+        elif proxy.get("available") is False:
             analysis.degraded_reasons["proxy_compensation"] = "fetch_error"
         else:
             # Either no filing returned or fields parsed to None (garbage in).
@@ -475,6 +551,11 @@ async def _execute_ownership_governance_analysis(
     )
     if analysis.degraded_sections:
         narrative += f" Degraded sections: {', '.join(analysis.degraded_sections)}."
+    if not_applicable:
+        narrative += (
+            " A 股无 SEC 披露体系（Form 4 / 13F / DEF 14A / SC 13D / SOX-302 均不适用），"
+            "本章按「不适用」处理，非数据源故障。"
+        )
     return StepOutput(text=narrative, structured=analysis)
 
 
@@ -654,9 +735,13 @@ async def _execute_financial_modeling(
     # same BUG-073 caliber drift the snapshot normalization above doesn't reach.
     # 1.0 for a USD quote (US issuers, foreign ADRs) → no-op. Cache-hot: the rate
     # was just fetched inside normalize_financials_to_usd (15-min FX TTL).
+    #
+    # A 股必须是 1.0：normalize_financials_to_usd 对 A 股是 no-op（保持 CNY），
+    # 若这里仍去取 CNY→USD 汇率，技术面会用美元价格历史去比人民币现价 —— 正好
+    # 制造我们要消除的混用币种。计价币种由 ashare.pricing_currency 单点决定。
     structured_context["price_fx_to_usd"] = (
         1.0
-        if _orig_quote_currency.upper() == "USD"
+        if (is_a_share(ticker) or _orig_quote_currency.upper() == "USD")
         else await fetch_fx_rate_to_usd(
             _orig_quote_currency, fmp_api_key=getattr(deps.settings, "fmp_api_key", None)
         )
@@ -837,12 +922,16 @@ async def _execute_financial_modeling(
     valid_prices = [
         p for row in sensitivity["implied_prices"] for p in row if p is not None and p > 0
     ]
-    price_range = f"${min(valid_prices):.0f}-${max(valid_prices):.0f}" if valid_prices else "N/A"
+    price_range = (
+        f"{money(min(valid_prices), 0)}-{money(max(valid_prices), 0)}"
+        if valid_prices
+        else "N/A"
+    )
     if market_implied is not None and market_implied.growth_unreachable:
         implied_str = (
             f"Market-implied growth: UNREACHABLE — even "
             f"{market_implied.growth_ceiling:.0%}/yr growth implies only "
-            f"${market_implied.ceiling_price:.2f} vs ${current_price:.2f} market "
+            f"{money(market_implied.ceiling_price)} vs {money(current_price)} market "
             f"(price is option value the DCF cannot model)."
         )
     elif market_implied is not None and market_implied.implied_growth is not None:
@@ -854,9 +943,9 @@ async def _execute_financial_modeling(
     else:
         implied_str = ""
     narrative = (
-        f"DCF base case implies ${dcf_result.implied_price:.2f} per share. "
+        f"DCF base case implies {money(dcf_result.implied_price)} per share. "
         f"WACC: {dcf_result.wacc:.1%}, Terminal growth: {dcf_inputs.terminal_growth_rate:.1%}. "
-        f"Enterprise value: ${dcf_result.enterprise_value / 1e9:.1f}B. "
+        f"Enterprise value: {money_compact(dcf_result.enterprise_value, 1)}. "
         f"Sensitivity range: {price_range}. {implied_str}".rstrip()
     )
 
@@ -1082,8 +1171,8 @@ async def _execute_technical_analysis(
     if payload.monte_carlo is not None:
         mc = payload.monte_carlo
         summary_parts.append(
-            f"Monte Carlo ({mc.n_valid:,} sims): mean ${mc.mean:.2f}, "
-            f"P5–P95 ${mc.percentiles['5']:.2f}–${mc.percentiles['95']:.2f}, "
+            f"Monte Carlo ({mc.n_valid:,} sims): mean {money(mc.mean)}, "
+            f"P5–P95 {money(mc.percentiles['5'])}–{money(mc.percentiles['95'])}, "
             f"current at {mc.current_price_percentile:.0f}th pct."
         )
     if payload.sniper is not None:
@@ -1095,8 +1184,8 @@ async def _execute_technical_analysis(
         if sn.direction == "NEUTRAL":
             summary_parts.append(
                 f"Sniper levels-only (directional trade withheld — no publishable "
-                f"price target to anchor): support ${sn.support_level:.2f}, "
-                f"resistance ${sn.resistance_level:.2f}."
+                f"price target to anchor): support {money(sn.support_level)}, "
+                f"resistance {money(sn.resistance_level)}."
             )
         elif (
             sn.direction == "SHORT"
@@ -1106,8 +1195,8 @@ async def _execute_technical_analysis(
             and sn.risk_reward_ratio is not None
         ):
             summary_parts.append(
-                f"Sniper SHORT levels: short ${sn.ideal_buy:.2f}, "
-                f"stop ${sn.stop_loss:.2f}, cover ${sn.take_profit:.2f} "
+                f"Sniper SHORT levels: short {money(sn.ideal_buy)}, "
+                f"stop {money(sn.stop_loss)}, cover {money(sn.take_profit)} "
                 f"(R/R {sn.risk_reward_ratio:.1f})."
             )
         elif (
@@ -1117,8 +1206,8 @@ async def _execute_technical_analysis(
             and sn.risk_reward_ratio is not None
         ):
             summary_parts.append(
-                f"Sniper levels: buy ${sn.ideal_buy:.2f}, "
-                f"stop ${sn.stop_loss:.2f}, target ${sn.take_profit:.2f} "
+                f"Sniper levels: buy {money(sn.ideal_buy)}, "
+                f"stop {money(sn.stop_loss)}, target {money(sn.take_profit)} "
                 f"(R/R {sn.risk_reward_ratio:.1f})."
             )
     if payload.historical_bands is not None:
@@ -1162,9 +1251,11 @@ async def _execute_technical_analysis(
 # "-$276.43". ("$-1.20" never matched — the digit class rejects the inner minus.
 # Sign-aware validation of negative amounts against ALL leaves is the report-
 # level drift scanner's job; this reconciler only guards the target.)
+# 符号类同时认 ¥ 与 $：A 股报告以人民币计价，若只认 $，这条 narrative-drift
+# 守卫会在 A 股上静默失效 —— 而「守卫悄悄不工作」比「打印错符号」危险得多。
 _DOLLAR_RE = re.compile(
     r"([-−]\s?)?"
-    r"\$\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
+    r"[¥$]\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
     r"(\s?(?:[KMBT]\b|million\b|billion\b|trillion\b|bn\b|mn\b|tn\b))?",
     re.IGNORECASE,
 )
@@ -1215,7 +1306,7 @@ def _reconcile_narrative_targets(
     # (canonical_target is None) → there is nothing to rewrite TO, so erase the
     # smuggled amount to an explicit withheld marker.
     canonical_token = (
-        "[target withheld]" if canonical_target is None else f"${canonical_target:.2f}"
+        "[target withheld]" if canonical_target is None else money(canonical_target)
     )
 
     def _is_allowed(value: float) -> bool:
@@ -1564,7 +1655,7 @@ async def _execute_thesis(
     numeric_grounding_warning = audit_narrative_numeric_grounding(thesis)
 
     target_str = (
-        f"${thesis.price_target:.2f}" if thesis.price_target is not None else "N/A (under review)"
+        money(thesis.price_target) if thesis.price_target is not None else "N/A (under review)"
     )
     narrative = (
         f"Recommendation: {thesis.recommendation}. "

@@ -40,6 +40,7 @@ from finrobot.routes.data import router as data_router
 from finrobot.routes.health import router as health_router
 from finrobot.routes.runs import router as runs_router
 from finrobot.routes.search import router as search_router
+from finrobot.routes.daily_picks import router as daily_picks_router
 from finrobot.routes.sec_holdings import router as sec_holdings_router
 from finrobot.routes.settings import load_non_secret_settings_with_error
 from finrobot.routes.settings import router as settings_router
@@ -655,6 +656,7 @@ app.include_router(valuation_router)
 app.include_router(sentiment_router)
 app.include_router(sec_holdings_router)
 app.include_router(search_router)
+app.include_router(daily_picks_router)
 
 
 def _extract_user_text(message: dict[str, Any]) -> str:

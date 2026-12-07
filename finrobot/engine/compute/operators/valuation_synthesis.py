@@ -11,6 +11,7 @@ import statistics
 from dataclasses import dataclass
 from typing import Final, Literal
 
+from finrobot.engine.data.ashare import money
 from finrobot.engine.models.financial import ValuationMethod, ValuationSynthesis
 from finrobot.engine.models.valuation_thresholds import (
     MARKET_DIVERGENCE_RATIO_K,
@@ -155,7 +156,7 @@ def _confidence_dial(
             only.mid - band,
             only.mid + band,
             True,
-            f"single method {only.name} ${only.mid:.0f} is {ratio:.2g}x the market price, outside the "
+            f"single method {only.name} {money(only.mid, 0)} is {ratio:.2g}x the market price, outside the "
             f"[{1.0 / SINGLE_METHOD_DIVERGENCE_RATIO_K:.2g}x,"
             f"{SINGLE_METHOD_DIVERGENCE_RATIO_K:.0f}x] single-method calibration band — point target withheld (avoid stamping "
             f"false precision on a lone far-from-market method); the band still provides a fundamental floor, with direction taken from the market implied.",
@@ -233,9 +234,9 @@ def _confidence_dial(
         )
         loc = "within" if point_withheld else ("above" if current_price > hi else "below")
         note = (
-            f"financial-sector issuer — residual-income value band ${lo:.0f}–${hi:.0f} "
+            f"financial-sector issuer — residual-income value band {money(lo, 0)}–{money(hi, 0)} "
             f"(RI at trailing ROE → at FY1 consensus ROE), the bank's ROE-coherent, "
-            f"buyback-invariant intrinsic. Price ${current_price:.0f} is {loc} the band → "
+            f"buyback-invariant intrinsic. Price {money(current_price, 0)} is {loc} the band → "
             + (
                 "verdict HOLD, point withheld (we do not claim a single cycle-point value)."
                 if point_withheld
@@ -290,8 +291,8 @@ def _confidence_dial(
                 note = (
                     f"multiples-led blend: {premise_txt} — an unproven re-rating premise, "
                     f"not a modelled convergence — and it pulls the blended point "
-                    f"${point:.0f} to {displacement:+.0%} from the cash-flow (DCF-only) "
-                    f"anchor ${dcf_anchor.mid:.0f}. Confidence capped at medium; read the "
+                    f"{money(point, 0)} to {displacement:+.0%} from the cash-flow (DCF-only) "
+                    f"anchor {money(dcf_anchor.mid, 0)}. Confidence capped at medium; read the "
                     f"blend and the DCF anchor side by side."
                 )
     else:
@@ -312,12 +313,12 @@ def _confidence_dial(
             anchor_name = anchor.name
             point = anchor.mid
             outliers = [m for m in methods if m not in cluster]
-            outlier_txt = ", ".join(f"{_method_label(m.name)} ${m.mid:.0f}" for m in outliers)
+            outlier_txt = ", ".join(f"{_method_label(m.name)} {money(m.mid, 0)}" for m in outliers)
             note = (
                 f"method spread {span:.2g}x reads corroborated on the extremes, but {outlier_txt} "
                 f"sits >{_OUTLIER_THRESHOLD:.0%} off the cross-method median while the remaining methods "
                 f"cluster (≤{_DIAL_CORROBORATE_SPAN:g}x) — a bimodal set. Anchored to the corroborated "
-                f"{_method_label(anchor_name)} ${point:.0f} rather than a blend that would absorb the "
+                f"{_method_label(anchor_name)} {money(point, 0)} rather than a blend that would absorb the "
                 f"outlier; the full method range still bounds the band."
             )
         else:
@@ -352,14 +353,14 @@ def _confidence_dial(
             point = anchor.mid if anchor else statistics.median(mids)
             if reanchored_from is not None:
                 note = (
-                    f"method divergence {span:.2g}x — {reanchored_from.name} ${reanchored_from.mid:.0f} is a "
+                    f"method divergence {span:.2g}x — {reanchored_from.name} {money(reanchored_from.mid, 0)} is a "
                     f"lone outlier (the other methods corroborate ≤{_DIAL_CORROBORATE_SPAN:g}x without it), so the "
-                    f"target anchors to the corroborated DCF cash-flow value ${point:.0f}; the full method range "
+                    f"target anchors to the corroborated DCF cash-flow value {money(point, 0)}; the full method range "
                     "still bounds the band."
                 )
             elif anchor_name:
                 note = (
-                    f"method divergence {span:.2g}x — anchored to {anchor_name} ${point:.0f} "
+                    f"method divergence {span:.2g}x — anchored to {anchor_name} {money(point, 0)} "
                     f"(comparability: {'cyclical cash flow / book value' if cyclical else 'peer multiples'}); the remaining methods set the range bounds."
                 )
             else:
@@ -390,7 +391,7 @@ def _confidence_dial(
         )
         tier = _floor_tier(tier, "very_low" if extreme else "low")
         note = (note or "") + (
-            f" model ${point:.0f} is {ratio:.2g}x the market price, outside the [0.25x, 4x] calibration band — "
+            f" model {money(point, 0)} is {ratio:.2g}x the market price, outside the [0.25x, 4x] calibration band — "
             "the market is pricing materially different growth/discount than the model's "
             "normalized assumptions; confidence reduced"
             + (", point target withheld" if extreme else "")
@@ -546,8 +547,8 @@ def synthesize_valuations(
             if deviation > _OUTLIER_THRESHOLD:
                 outlier_methods.append(m.name)
                 synthesis_warnings.append(
-                    f"{_method_label(m.name)} valuation (${m.mid:,.2f}) diverges "
-                    f"{deviation:.0%} from the cross-method median (${median_mid:,.2f})"
+                    f"{_method_label(m.name)} valuation ({money(m.mid)}) diverges "
+                    f"{deviation:.0%} from the cross-method median ({money(median_mid)})"
                     f" — wide method spread; treat the point estimate with caution."
                 )
                 logger.warning(
@@ -707,11 +708,11 @@ def street_range_disclosure(
         return None
 
     consensus_part = (
-        f" · consensus ${consensus:.2f}" if consensus is not None and consensus > 0 else ""
+        f" · consensus {money(consensus)}" if consensus is not None and consensus > 0 else ""
     )
     analysts_part = f" · {analyst_count} analysts" if analyst_count else ""
     fact = (
-        f"{STREET_CONTEXT_MARKER} sell-side ${street_low:.2f}–${street_high:.2f}"
+        f"{STREET_CONTEXT_MARKER} sell-side {money(street_low)}–{money(street_high)}"
         f"{consensus_part}{analysts_part}"
     )
     if street_low <= target <= street_high:
@@ -721,7 +722,7 @@ def street_range_disclosure(
     # The fact segment already stated the band + count; the appended clause carries
     # only the out-of-consensus interpretation, not a second copy of the numbers.
     return (
-        f"{fact} — the 12-month target ${target:.2f} sits {direction} the entire "
+        f"{fact} — the 12-month target {money(target)} sits {direction} the entire "
         f"sell-side range, an out-of-consensus call disclosed for context; it does "
         f"not alter the verdict or confidence."
     )
@@ -858,7 +859,7 @@ def resolve_canonical_thesis(vs: object, ticker: str) -> CanonicalThesis:
         # the pro-forma entity. Withhold the poisoned point and hold the verdict
         # neutral — a data-lineage degradation, NOT a directional call. The methods
         # stay visible (range/football field) for transparency.
-        method_breakdown = ", ".join(f"{_method_label(m.name)} ${m.mid:.2f}" for m in vs.methods)
+        method_breakdown = ", ".join(f"{_method_label(m.name)} {money(m.mid)}" for m in vs.methods)
         return CanonicalThesis(
             target=None,
             verdict="HOLD",
@@ -890,15 +891,15 @@ def resolve_canonical_thesis(vs: object, ticker: str) -> CanonicalThesis:
         withheld = in_band or vs.valuation_withheld
         if withheld:
             target = None
-        method_breakdown = ", ".join(f"{_method_label(m.name)} ${m.mid:.2f}" for m in vs.methods)
+        method_breakdown = ", ".join(f"{_method_label(m.name)} {money(m.mid)}" for m in vs.methods)
         if in_band:
             # Price inside the fair-value band → FAIRLY VALUED. Lead with the conclusion
             # (the analyst's read), not the mechanic (point withheld): there is no margin
             # of safety either way, hence HOLD. We still don't fabricate a single
             # perpetuity-ROE point inside the band — the band IS that refusal.
             basis = (
-                f"FAIRLY VALUED: price ${vs.current_price:.2f} sits within the residual-income "
-                f"fair-value band [${lo:.2f}, ${hi:.2f}] (RI at trailing ROE → at FY1 consensus "
+                f"FAIRLY VALUED: price {money(vs.current_price)} sits within the residual-income "
+                f"fair-value band [{money(lo)}, {money(hi)}] (RI at trailing ROE → at FY1 consensus "
                 f"ROE), so there is no margin of safety either way — verdict HOLD. A cyclical "
                 f"bank's value is a trough→normalized range, not a single perpetuity ROE, so we "
                 f"publish the band rather than fabricate a point inside it. Methods: "
@@ -906,8 +907,8 @@ def resolve_canonical_thesis(vs: object, ticker: str) -> CanonicalThesis:
             )
         elif cap_withheld:
             basis = (
-                f"POINT TARGET WITHHELD: the residual-income band [${lo:.2f}, ${hi:.2f}] is "
-                f"out of calibration vs price ${vs.current_price:.2f} — the {verdict} verdict "
+                f"POINT TARGET WITHHELD: the residual-income band [{money(lo)}, {money(hi)}] is "
+                f"out of calibration vs price {money(vs.current_price)} — the {verdict} verdict "
                 f"ships from the market-implied read, not a fabricated point. "
                 f"Methods: {method_breakdown}."
             )
@@ -920,8 +921,8 @@ def resolve_canonical_thesis(vs: object, ticker: str) -> CanonicalThesis:
                 else " — the market is below even our realized-ROE floor"
             )
             basis = (
-                f"Price ${vs.current_price:.2f} is {side} the residual-income value band "
-                f"[${lo:.2f}, ${hi:.2f}]{extra}; target = nearest edge ${target:.2f} "
+                f"Price {money(vs.current_price)} is {side} the residual-income value band "
+                f"[{money(lo)}, {money(hi)}]{extra}; target = nearest edge {money(target)} "
                 f"({verdict}). Methods: {method_breakdown}."
             )
         return CanonicalThesis(
@@ -953,10 +954,10 @@ def resolve_canonical_thesis(vs: object, ticker: str) -> CanonicalThesis:
 
     # Build the basis from the method breakdown + the dial's anchor/range/note.
     method_breakdown = ", ".join(
-        f"{_method_label(m.name)} ${m.mid:.2f} (wt {m.confidence:.2f})" for m in vs.methods
+        f"{_method_label(m.name)} {money(m.mid)} (wt {m.confidence:.2f})" for m in vs.methods
     )
     range_txt = (
-        f" Range [${vs.target_low:.2f}, ${vs.target_high:.2f}]."
+        f" Range [{money(vs.target_low)}, {money(vs.target_high)}]."
         if vs.target_low is not None and vs.target_high is not None
         else ""
     )
@@ -979,12 +980,12 @@ def resolve_canonical_thesis(vs: object, ticker: str) -> CanonicalThesis:
         anchor_txt = f"anchor {vs.anchor_method}" if vs.anchor_method else "the surviving method"
         verdict_basis = (
             f"The {verdict} verdict reads off the nearest published range bound "
-            f"(${verdict_point:.2f}), not the withheld interior point — the market sits "
+            f"({money(verdict_point)}), not the withheld interior point — the market sits "
             f"{'below' if vs.current_price < verdict_point else 'above'} the whole range."
         )
         basis = (
             f"POINT TARGET WITHHELD (confidence={vs.confidence}): the only number "
-            f"available ({anchor_txt} ${point:.2f}) would be fabricated, so it is not "
+            f"available ({anchor_txt} {money(point)}) would be fabricated, so it is not "
             f"published (never fabricate a number). {verdict_basis} "
             f"Methods: {method_breakdown}.{range_txt} {vs.degradation_note or ''}"
         ).strip()
@@ -998,7 +999,7 @@ def resolve_canonical_thesis(vs: object, ticker: str) -> CanonicalThesis:
         )
         basis = (
             f"Confidence={vs.confidence}; {anchor_txt}: {method_breakdown} → "
-            f"${target:.2f}.{range_txt} {vs.degradation_note or ''}"
+            f"{money(target)}.{range_txt} {vs.degradation_note or ''}"
         ).strip()
 
     # Substantive method suppressions — a runnable method a guard sent off (cyclical

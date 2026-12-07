@@ -21,6 +21,7 @@ from typing import Any
 import numpy as np
 from pydantic import BaseModel, Field, field_validator
 
+from finrobot.engine.data.ashare import money
 from finrobot.engine.models.financial import DCFInputs
 from finrobot.engine.models.valuation_thresholds import MIN_GORDON_SPREAD
 
@@ -332,7 +333,7 @@ def run_monte_carlo(
     if len(valid_prices) < 100:
         raise ValueError(
             f"Only {len(valid_prices)} valid simulations out of {n_simulations} "
-            f"after outlier removal (IQR fence: ${lower_fence:,.0f}–${upper_fence:,.0f}). "
+            f"after outlier removal (IQR fence: {money(lower_fence, 0)}–{money(upper_fence, 0)}). "
             "Try widening assumptions or increasing n_simulations."
         )
 

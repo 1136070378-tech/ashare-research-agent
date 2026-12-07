@@ -24,6 +24,7 @@ from finrobot.engine.compute.coordinators.news import (
     sanitize_untrusted_block,
     sanitize_untrusted_text,
 )
+from finrobot.engine.data.ashare import pricing_currency_for
 from finrobot.engine.data.interface import ProviderError
 from finrobot.engine.data.normalize.contracts import (
     NormalizedFinancials,
@@ -468,16 +469,22 @@ class Pipeline:
         # through this single acquire, and each run acquires exactly once (no
         # double-acquire / deadlock risk). deps.run_semaphore is None for
         # single-invocation CLI/SDK processes → nullcontext → no cap.
+        #
+        # 计价币种同样在这里定一次：A 股全程 CNY，其余保持引擎既有的 USD
+        # canonical。这是全链路唯一的注入点 —— 下游几十处 warning / 叙事 /
+        # prompt 字符串里的金额符号都读同一个 contextvar，因此一次 run 之内
+        # 不可能出现「人民币财报配美元目标价」的混用。
         semaphore = getattr(deps, "run_semaphore", None)
         async with semaphore if semaphore is not None else contextlib.nullcontext():
-            return await self._execute_steps(
-                deps,
-                ticker,
-                progress=progress,
-                lang=lang,
-                source_artifact_id=source_artifact_id,
-                **kwargs,
-            )
+            with pricing_currency_for(ticker):
+                return await self._execute_steps(
+                    deps,
+                    ticker,
+                    progress=progress,
+                    lang=lang,
+                    source_artifact_id=source_artifact_id,
+                    **kwargs,
+                )
 
     async def _execute_steps(
         self,

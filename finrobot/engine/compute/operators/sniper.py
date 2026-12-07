@@ -16,6 +16,8 @@ import math
 
 from pydantic import BaseModel, Field, model_validator
 
+from finrobot.engine.data.ashare import money
+
 
 class SniperRequest(BaseModel):
     ticker: str
@@ -105,7 +107,7 @@ def calculate_sniper_points(req: SniperRequest) -> SniperPoints:
     # None + warning instead of shipping a degenerate row.
     if abs(target - current) < 0.01:
         raise ValueError(
-            f"DCF target ${target:.2f} within one tick of current ${current:.2f}: "
+            f"DCF target {money(target)} within one tick of current {money(current)}: "
             "no directional thesis to snipe; refusing degenerate (R/R 0) levels."
         )
 
@@ -168,7 +170,7 @@ def calculate_sniper_points(req: SniperRequest) -> SniperPoints:
         secondary_buy: float | None
         if bounce_entry >= stop_loss:
             invariant_warnings.append(
-                f"resistance ${resistance:.2f} at/above stop ${stop_loss:.2f}; "
+                f"resistance {money(resistance)} at/above stop {money(stop_loss)}; "
                 f"no secondary (bounce) entry."
             )
             secondary_buy = None
@@ -188,9 +190,9 @@ def calculate_sniper_points(req: SniperRequest) -> SniperPoints:
         # on the rounded values, so if any pair collapsed under rounding we raise
         # before this warning could mislead.
         invariant_warnings.append(
-            f"DCF intrinsic ${round(target, 2):.2f} < current ${round(current, 2):.2f}: "
-            f"SHORT trade. entry=${round(ideal_buy, 2):.2f}, "
-            f"cover=${round(take_profit, 2):.2f}, stop=${round(stop_loss, 2):.2f}, "
+            f"DCF intrinsic {money(round(target, 2))} < current {money(round(current, 2))}: "
+            f"SHORT trade. entry={money(round(ideal_buy, 2))}, "
+            f"cover={money(round(take_profit, 2))}, stop={money(round(stop_loss, 2))}, "
             f"R/R={round(risk_reward, 2):.2f}."
         )
 
@@ -225,7 +227,7 @@ def calculate_sniper_points(req: SniperRequest) -> SniperPoints:
         if support <= stop_loss:
             secondary_buy = None
             invariant_warnings.append(
-                f"20-day support ${support:.2f} below stop ${stop_loss:.2f}; no secondary entry."
+                f"20-day support {money(support)} below stop {money(stop_loss)}; no secondary entry."
             )
         else:
             secondary_buy = support

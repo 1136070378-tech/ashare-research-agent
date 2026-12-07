@@ -296,6 +296,14 @@ _CURRENCY_SYMBOLS: dict[str, str] = {
     "AUD": "A$",
 }
 
+# 金额单位用「亿 / 万」而非 T / B / M / K 的币种。
+#
+# 中文读者对 T/B/M/K 没有量级直觉：A 股研报写市值一律是「亿元」，写营收是
+# 「万元/亿元」。把 3.2 万亿显示成 ¥3.23T 会强迫读者做一次单位换算，且与
+# 同一份报告里其它中文表述（"总市值约 3.2 万亿元"）互相打架 —— 这就是用户
+# 说的「金额单位不统一」。
+_CJK_UNIT_CURRENCIES: frozenset[str] = frozenset({"CNY", "HKD"})
+
 
 def _symbol(currency: str | None) -> str:
     if not currency:
@@ -305,9 +313,27 @@ def _symbol(currency: str | None) -> str:
     return sym if sym is not None else f"{code} "
 
 
-def _fmt_abs_currency(value: float, symbol: str, decimals: int) -> str:
+def _fmt_abs_currency(value: float, symbol: str, decimals: int, currency: str | None = None) -> str:
+    """绝对金额的展示 —— **单位随币种走**，这是「统一金额单位」的落点。
+
+    英文 T/B/M/K 是「万亿 / 十亿 / 百万 / 千」的英文缩写，对人民币读者没有
+    直觉：把「3.2 万亿元市值」显示成 ``¥3.23T``，读者要心算一次单位换算才能
+    判断量级，而 A 股研报的惯用单位是「亿元 / 万元」。因此 CNY（以及同属中文
+    圈的 HKD）一律用 亿 / 万，其余币种保持 T/B/M/K。
+
+    分界点按中文习惯取整：≥1 亿用「亿」，≥1 万用「万」，更小直接给原值。
+    """
     abs_val = abs(value)
     sign = "-" if value < 0 else ""
+    code = (currency or "").upper()
+    if code in _CJK_UNIT_CURRENCIES:
+        if abs_val >= 1e12:
+            return f"{sign}{symbol}{abs_val / 1e12:,.{decimals}f}万亿"
+        if abs_val >= 1e8:
+            return f"{sign}{symbol}{abs_val / 1e8:,.{decimals}f}亿"
+        if abs_val >= 1e4:
+            return f"{sign}{symbol}{abs_val / 1e4:,.{decimals}f}万"
+        return f"{sign}{symbol}{abs_val:,.{decimals}f}"
     if abs_val >= 1e12:
         return f"{sign}{symbol}{abs_val / 1e12:,.{decimals}f}T"
     if abs_val >= 1e9:
@@ -345,7 +371,7 @@ def format_caliber_value(
     if unit == "currency_per_share":
         return f"{_symbol(currency)}{value:,.{caliber.decimals}f}"
     if unit == "currency_abs":
-        return _fmt_abs_currency(float(value), _symbol(currency), caliber.decimals)
+        return _fmt_abs_currency(float(value), _symbol(currency), caliber.decimals, currency)
     if unit == "multiple":
         return f"{value:.{caliber.decimals}f}x"
     if unit == "count":

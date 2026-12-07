@@ -85,11 +85,27 @@ app = _server.app
 # 为什么必需：DeepSeek 额度是计费的，公网链接一旦外泄，任何人都能无限触发
 # 研报生成。没有配置口令时**拒绝**而不是放行 —— fail-closed。
 #
+# 本机 loopback 免口令：前端页面没有输口令的入口（本项目只做了后端门禁），
+# 若本机也强制口令，浏览器发出的每个 API 请求都会 401 —— 界面能加载但功能全废。
+# loopback 本身已是进程级隔离，只有本机用户能连，不存在外泄面。
+# 公网/容器部署时 FINROBOT_PUBLIC_HOST 非空，或显式设 FINROBOT_LOCAL_TRUST=0
+# 即可关闭这项豁免，口令重新对所有来源生效。
+#
 # 放行范围：静态资源与 /health 不需要口令（否则页面本身加载不出来，
 # 用户连输口令的界面都看不到）。
 class AccessCodeMiddleware(BaseHTTPMiddleware):
     OPEN_PATHS = ("/health", "/__gate", "/favicon.ico")
     OPEN_PREFIXES = ("/assets/", "/static/")
+    LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
+
+    @staticmethod
+    def _local_trust_enabled() -> bool:
+        # 显式关闭优先，其次看是否声明了公网域名
+        if os.environ.get("FINROBOT_LOCAL_TRUST", "").strip() in {"0", "false", "no"}:
+            return False
+        if os.environ.get("FINROBOT_PUBLIC_HOST", "").strip():
+            return False
+        return True
 
     async def dispatch(self, request: Request, call_next):
         expected = os.environ.get("FINROBOT_ACCESS_CODE", "").strip()
@@ -100,6 +116,17 @@ class AccessCodeMiddleware(BaseHTTPMiddleware):
         # 页面本身（HTML）要能加载，否则用户无处输入口令
         if path == "/" or path.endswith(".html"):
             return await call_next(request)
+
+        # 本机 loopback 直连：前端无口令输入入口，放行以免功能全部 401。
+        # 同时认 X-Forwarded-For / X-Real-IP —— 本地预览面板常经代理转发，
+        # 此时 request.client 是代理地址，真实来源要看转发头。
+        if self._local_trust_enabled():
+            candidates = {request.client.host if request.client else ""}
+            forwarded = request.headers.get("x-forwarded-for", "")
+            candidates.update(part.strip() for part in forwarded.split(",") if part.strip())
+            candidates.add(request.headers.get("x-real-ip", "").strip())
+            if candidates & self.LOOPBACK_HOSTS:
+                return await call_next(request)
 
         if not expected:
             return JSONResponse(

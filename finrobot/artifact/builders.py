@@ -41,6 +41,13 @@ from finrobot.engine.compute.operators.report_drift import (
     collect_numeric_leaves,
     detect_report_drift,
 )
+from finrobot.engine.data.ashare import (
+    CJK_UNIT_CURRENCIES,
+    currency_symbol,
+    current_pricing_currency,
+    money,
+    money_compact,
+)
 from finrobot.engine.models.reconcile_tolerances import (
     NARRATIVE_APPROXIMATION_BAND,
     NARRATIVE_DRIFT_TOLERANCE,
@@ -304,6 +311,7 @@ def _attach_numeric_audit(
     withhold_keys: tuple[str, ...] = (),
     snapshot: Any | None = None,
     rich_withhold: Callable[[dict[str, Any]], None] | None = None,
+    ticker: str | None = None,
 ) -> list[str]:
     """Attach the numeric audit to a valuation artifact — the single sink every
     builder routes through, so the gate is Mode A/B symmetric and no type can be
@@ -330,11 +338,14 @@ def _attach_numeric_audit(
     )
     audit = audit_artifact(fin_snapshot)
     audit_payload = audit.model_dump(mode="json")
-    capability_warnings = _data_capability_warnings(deps)
+    capability_warnings, downgrades_status = _data_capability_warnings(deps, ticker)
     if capability_warnings:
-        audit_payload["artifact_status"] = "caveated"
+        # 只有真正降低数据可信度时才降级为 ``caveated``（可能扣下目标价）。
+        # A 股的口径说明是制度性边界而非质量缺陷，只展示、不降级。
+        if downgrades_status:
+            audit_payload["artifact_status"] = "caveated"
         audit_payload["data_capability"] = {
-            "artifact_status": "caveated",
+            "artifact_status": "caveated" if downgrades_status else "noted",
             "reasons": capability_warnings,
         }
     structured_out["numeric_audit"] = audit_payload
@@ -414,12 +425,44 @@ def _report_drift_flag(
     return warnings
 
 
-def _data_capability_warnings(deps: Any) -> list[str]:
+def _data_capability_warnings(deps: Any, ticker: str | None = None) -> tuple[list[str], bool]:
+    """数据能力说明 —— 返回 ``(文本列表, 是否降级 artifact 状态)``。
+
+    缺少 FMP key 会让美股财报退回非交叉校验来源，因此对美股必须**降级**
+    （``caveated``，可能扣下目标价）。但 A 股走的是东方财富公开接口（行情 /
+    财报 / 公告 / 估值 / 同业），**根本不经过 FMP**：对 A 股发 FMP caveat 等于
+    谎称数据质量打折，还会把 artifact 降级、进而扣下本可发布的目标价。
+
+    A 股的口径边界是真实的，但性质不同 —— 属于**制度性边界**（没有机构一致
+    预期、没有 SEC 治理披露），不是数据质量缺陷，因此只作说明、不降级。
+    """
+    from finrobot.engine.data.ashare import is_a_share
+
+    if ticker is not None and is_a_share(ticker):
+        return (
+            [
+                "[DATA-CAPABILITY/note] A 股数据源为东方财富公开接口（行情 / 三大报表 / "
+                "估值快照 / 监管公告 / 同业筛选），无需 FMP key。口径边界："
+                "① 无机构一致预期（付费接口），前瞻 P/E 等前瞻倍数行按「无数据」隐藏，"
+                "未用 TTM 冒充；② 无 SEC 治理披露体系（Form 4 / 13F / DEF 14A 等不适用）。"
+                "两项均为制度性边界，非数据源故障，故不降级 artifact 状态。"
+            ],
+            False,
+        )
     settings = getattr(deps, "settings", None)
     if settings is None or not hasattr(settings, "fmp_api_key"):
-        return []
+        return [], False
     if getattr(settings, "fmp_api_key", ""):
-        return []
+        return [], False
+    return (
+        [
+            "[DATA-CAPABILITY/caveat] FMP API key unavailable — financial statements "
+            "fall back to non-cross-validated sources; D&A, earnings surprises, and "
+            "provider cross-checks may be incomplete. Artifact is data-quality CAVEATED "
+            "(the directional verdict still ships; a price target may be withheld)."
+        ],
+        True,
+    )
     return [
         "[DATA-CAPABILITY/caveat] FMP API key unavailable — financial statements "
         "fall back to non-cross-validated sources; D&A, earnings surprises, and "
@@ -569,6 +612,7 @@ def build_dcf_artifact(
         deps,
         "historical_data",
         withhold_keys=("implied_price",),
+        ticker=ticker,
     )
     audit_warnings += _report_drift_flag(structured_out, raw_data, result, "output_gen")
 
@@ -626,7 +670,7 @@ def build_lbo_artifact(
     # untrustworthy — withhold them like DCF withholds implied_price. The ev/equity
     # breakdown stays visible (with the audit banner) for transparency.
     audit_warnings = _attach_numeric_audit(
-        structured_out, result, deps, "data_collection", withhold_keys=("irr", "moic")
+        structured_out, result, deps, "data_collection", withhold_keys=("irr", "moic"), ticker=ticker
     )
     audit_warnings += _report_drift_flag(structured_out, raw_data, result, "lbo_narrative")
 
@@ -692,7 +736,7 @@ def build_comps_artifact(
     ):
         structured_out["median_ev_ebitda"] = None
         structured_out["mean_ev_ebitda"] = None
-    audit_warnings = _attach_numeric_audit(structured_out, result, deps, "target_data")
+    audit_warnings = _attach_numeric_audit(structured_out, result, deps, "target_data", ticker=ticker)
     audit_warnings += _report_drift_flag(structured_out, raw_data, result, "output_gen")
 
     return Artifact(
@@ -744,6 +788,7 @@ def build_ddm_artifact(
         deps,
         "historical_data",
         withhold_keys=("equity_value_per_share",),
+        ticker=ticker,
     )
     audit_warnings += _report_drift_flag(structured_out, raw_data, result, "ddm_narrative")
 
@@ -837,18 +882,28 @@ def build_earnings_artifact(
 
 
 def _fmt_usd_humanized(value: Any) -> str:
+    """金额人性化 —— 按本次运行的计价币种选符号与单位。
+
+    历史名字里的 ``usd`` 已名不副实：人民币报告若继续打印 ``$3.2T``，就与正文
+    的「¥3.2万亿」互相矛盾。中文币种走「万亿/亿/万」，其余保持 T/B/M。
+    USD 档位刻意保留改造前的精度（T/B 两位、M 一位、无 K 档），避免美股报告
+    的既有输出发生任何变化。
+    """
     try:
         v = float(value)
     except (TypeError, ValueError):
         return "n/a"
+    if current_pricing_currency() in CJK_UNIT_CURRENCIES:
+        return money_compact(v, 1)
+    sym = currency_symbol()
     a = abs(v)
     if a >= 1e12:
-        return f"${v / 1e12:.2f}T"
+        return f"{sym}{v / 1e12:.2f}T"
     if a >= 1e9:
-        return f"${v / 1e9:.2f}B"
+        return f"{sym}{v / 1e9:.2f}B"
     if a >= 1e6:
-        return f"${v / 1e6:.1f}M"
-    return f"${v:,.0f}"
+        return f"{sym}{v / 1e6:.1f}M"
+    return f"{sym}{v:,.0f}"
 
 
 def _fmt_multiple_x(value: Any) -> str:
@@ -997,7 +1052,7 @@ def _fill_narrative_fallbacks(
         takeaways = [f"Rating: {verdict} ({confidence} confidence)."]
         target = thesis.get("price_target")
         if isinstance(target, (int, float)):
-            takeaways.append(f"Deterministic price target: {_fmt_usd_humanized(target)} per share.")
+            takeaways.append(f"Deterministic price target: {money(target)} per share.")
         else:
             takeaways.append(
                 "Point target withheld; the directional verdict and fair-value range still ship."
@@ -1175,6 +1230,7 @@ def build_equity_research_artifact(
         deps,
         snapshot=fin_snapshot,
         rich_withhold=_withhold_equity_research,
+        ticker=ticker,
     )
 
     # Top-level ``valuation_withheld`` is the single "point target withheld" signal,
@@ -1284,7 +1340,7 @@ def build_ic_memo_artifact(
         # block is attached (for the audit banner + contract C4) without an
         # auto-withhold. Mode A/B symmetric, same sink as every other type.
         audit_warnings = _attach_numeric_audit(
-            structured_out, result, deps, snapshot=ic.financial_data
+            structured_out, result, deps, snapshot=ic.financial_data, ticker=ticker
         )
     audit_warnings += _report_drift_flag(
         structured_out,

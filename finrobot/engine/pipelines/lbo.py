@@ -20,6 +20,7 @@ from pydantic_ai import Agent
 from finrobot.engine.compute.coordinators.extractor import normalize_financials_to_usd
 from finrobot.engine.compute.coordinators.historical_extractor import fetch_historical_metrics
 from finrobot.engine.compute.operators.lbo import calculate_lbo
+from finrobot.engine.data.ashare import money_compact
 from finrobot.engine.compute.operators.lbo_seed import seed_lbo_inputs
 from finrobot.engine.data.types import DataType
 from finrobot.engine.deps import FinRobotDeps
@@ -154,11 +155,11 @@ async def _execute_lbo_calc(
     # the total-loss signal; add the plain-language wipeout note here.
     if result.exit_equity < 0:
         exit_equity_clause = (
-            f"Exit equity: $0M (equity wiped at exit — exit debt exceeds exit enterprise "
-            f"value by ${-result.exit_equity / 1e6:.0f}M; LBO not viable at this structure)."
+            f"Exit equity: {money_compact(0, 0)} (equity wiped at exit — exit debt exceeds exit enterprise "
+            f"value by {money_compact(-result.exit_equity, 0)}; LBO not viable at this structure)."
         )
     else:
-        exit_equity_clause = f"Exit equity: ${result.exit_equity / 1e6:.0f}M."
+        exit_equity_clause = f"Exit equity: {money_compact(result.exit_equity, 0)}."
     # When the deal does not self-finance (levered FCF negative across the hold →
     # net debt rises on revolver draws instead of amortizing), the MOIC / IRR are
     # exit-multiple artifacts, not achievable returns. Lead the headline with the
@@ -172,7 +173,7 @@ async def _execute_lbo_calc(
         headline = (
             f"LBO not self-financing as modeled: the acquisition debt does not amortize — "
             f"projected levered free cash flow is negative across the hold, so net debt rises "
-            f"from ${result.entry_debt / 1e6:.0f}M to ${ending_debt / 1e6:.0f}M on revolver "
+            f"from {money_compact(result.entry_debt, 0)} to {money_compact(ending_debt, 0)} on revolver "
             f"draws rather than paying down. The modeled {moic_str} MOIC / {irr_str} IRR over "
             f"{inputs.holding_period_years} years are exit-multiple-dependent (no operating "
             f"deleveraging), not returns a sponsor could underwrite at "
@@ -186,11 +187,11 @@ async def _execute_lbo_calc(
     narrative = (
         f"{warning_prefix}"
         f"{headline}"
-        f"Entry equity: ${result.entry_equity / 1e6:.0f}M, "
+        f"Entry equity: {money_compact(result.entry_equity, 0)}, "
         f"{exit_equity_clause} "
-        f"Entry EV: ${result.entry_ev / 1e6:.0f}M "
+        f"Entry EV: {money_compact(result.entry_ev, 0)} "
         f"({inputs.entry_ev_ebitda:.1f}× EBITDA), "
-        f"Entry debt: ${result.entry_debt / 1e6:.0f}M."
+        f"Entry debt: {money_compact(result.entry_debt, 0)}."
     )
     return StepOutput(text=narrative, structured=result)
 

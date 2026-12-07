@@ -32,6 +32,7 @@ corroborating methods).
 
 from __future__ import annotations
 
+from finrobot.engine.data.ashare import money
 from finrobot.engine.models.financial import DDMInputs, RIResult
 from finrobot.engine.models.valuation_thresholds import MIN_GORDON_SPREAD
 
@@ -90,7 +91,7 @@ def calculate_residual_income(inputs: DDMInputs, *, forward_roe: float | None = 
     equity_value_per_share = bvps * justified_pb
     if equity_value_per_share <= 0:
         raise ValueError(
-            f"Residual income value ${equity_value_per_share:.2f} ≤ 0 (ROE "
+            f"Residual income value {money(equity_value_per_share)} ≤ 0 (ROE "
             f"{inputs.return_on_equity:.1%} far below CoE {cost_of_equity:.1%}); "
             "use relative valuation instead."
         )

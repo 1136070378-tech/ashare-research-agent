@@ -229,13 +229,23 @@ class OwnershipGovernanceAnalysis(BaseModel):
 
     # Per-section reason codes for fine-grained UI messaging.
     # Keys match entries in degraded_sections; values map to i18n keys:
-    #   identity_missing   → chapter.ownership.degraded.insiders.identity_missing
-    #   no_recent_filings  → chapter.ownership.degraded.insiders.no_recent_filings
-    #   fetch_error        → chapter.ownership.degraded.insiders.fetch_error
-    #   parse_failed       → chapter.ownership.degraded.proxy.parse_failed
+    #   identity_missing      → chapter.ownership.degraded.insiders.identity_missing
+    #   no_recent_filings     → chapter.ownership.degraded.insiders.no_recent_filings
+    #   fetch_error           → chapter.ownership.degraded.insiders.fetch_error
+    #   parse_failed          → chapter.ownership.degraded.proxy.parse_failed
+    #   not_applicable_a_share → 本章数据源在 A 股不存在（Form 4 / 13F / DEF 14A /
+    #     SC 13D / SOX-302 均为美国证券法表单）。必须与 fetch_error 区分：把
+    #     「制度不适用」渲染成「数据源故障」会让读者误以为数据质量有问题，
+    #     并去排查一个并不存在的故障。
     degraded_reasons: dict[
         str,
-        Literal["identity_missing", "no_recent_filings", "fetch_error", "parse_failed"],
+        Literal[
+            "identity_missing",
+            "no_recent_filings",
+            "fetch_error",
+            "parse_failed",
+            "not_applicable_a_share",
+        ],
     ] = Field(default_factory=dict)
 
     # Data-freshness / fetch warnings lifted from the SEC payloads (e.g. the

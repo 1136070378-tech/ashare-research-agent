@@ -60,7 +60,7 @@ _AMOUNT_RE = re.compile(
     rf"(?P<paren>\()?"
     rf"(?P<neg_pre>[-−]\s?)?"  # whitespace tied INTO the minus group, else an
     # absent minus lets a bare \s? swallow the preceding space into group(0)
-    rf"(?:\$\s?|(?:{_CURRENCY_CODES})\s)"
+    rf"(?:[¥$]\s?|(?:{_CURRENCY_CODES})\s)"
     r"(?P<neg_post>[-−])?"
     r"(?P<num>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
     # Magnitude as a single letter (K/M/B/T) OR a spelled-out word — the

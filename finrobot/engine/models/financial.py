@@ -388,6 +388,17 @@ class CompanyFinancials(BaseModel):
     effective_tax_rate: float | None = None
     core_net_income: float | None = None  # NOPAT = EBIT × (1 − effective_tax_rate)
     core_pe_ratio: float | None = None  # market_cap / NOPAT, gated by P/E sanity bounds
+    # The SAME core P/E BEFORE the sanity gate nulled it.
+    #
+    # 为什么需要它：``_comps_median_refusal`` 靠「目标自身倍数 vs 同业中位数」的
+    # 差距判断「向同业收敛」这个前提是否成立。微利/亏损边缘公司的 core P/E 常在
+    # 800x 以上，会被 sanity band（上限 300x）置空 —— 于是拒绝守卫看到的是 None，
+    # 判定「无法比较」直接放行，comps_pe 反而用一个同业中位数给目标定价，隐含
+    # 「自身倍数要从 850x 压到 54x」这种从未被证明的重估假设。
+    #
+    # 保留未设门的原值，让守卫能看到真实差距并**拒绝该方法**，而不是把一个
+    # 不可信的重估前提写进目标价。None 表示 core P/E 本来就不可算（NOPAT ≤ 0）。
+    core_pe_ratio_raw: float | None = None
     reporting_currency: str = "USD"
     quote_currency: str = "USD"
     # [待核] note set when SEC XBRL TTM diverged materially from the FMP TTM base

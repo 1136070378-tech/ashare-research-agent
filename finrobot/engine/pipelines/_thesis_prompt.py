@@ -23,6 +23,7 @@ from finrobot.engine.models.financial import (
 from finrobot.engine.compute.operators.audit import compute_momentum_context, is_momentum_divergent
 from finrobot.engine.compute.operators.valuation_synthesis import CanonicalThesis
 from finrobot.engine.compute.coordinators.news import sanitize_untrusted_text
+from finrobot.engine.data.ashare import currency_symbol, money, money_compact
 from finrobot.engine.pipelines._helpers import fmt_market_cap, fmt_multiple
 
 
@@ -135,7 +136,7 @@ def build_thesis_prompt(
                 f"\nAUTHORITATIVE MARKET-IMPLIED GROWTH (computed, cite verbatim, do "
                 f"not invent): the current price is UNREACHABLE by the DCF — even "
                 f"{mi.growth_ceiling:.0%}/yr revenue growth over {mi.horizon_years}y "
-                f"implies only ${mi.ceiling_price:.2f}. The market is pricing in growth/"
+                f"implies only {money(mi.ceiling_price)}. The market is pricing in growth/"
                 f"optionality no cash-flow model can capture (a story/option-value "
                 f"stock). Use this to explain, concretely, WHY a fundamentals target "
                 f"is not meaningful here.{cyclical_clause}"
@@ -157,11 +158,14 @@ def build_thesis_prompt(
     # 市场价 $306.59 低了约 28%" (target pasted in as the market price → a 0% gap
     # narrated as -28%).
     market_price_str = (
-        f"${vs.current_price:.2f}"
+        f"{money(vs.current_price)}"
         if isinstance(vs, ValuationSynthesis) and vs.current_price > 0
         else "n/a"
     )
     upside_str = f"{canonical_upside:+.1%}" if canonical_upside is not None else "n/a"
+    # 计价符号单点注入：prompt 里所有「不要写 $X」的示例都必须跟本次运行的
+    # 计价币种一致，否则 LLM 会照抄示例里的美元符号，在人民币报告里写出 $。
+    sym = currency_symbol()
 
     thesis_prompt = base_prompt
     if catalyst_section:
@@ -197,8 +201,8 @@ def build_thesis_prompt(
             f"defensible. This is a feature (refusing to fabricate a number), not a failure. "
             f"NONE of your prose fields (`narrative`, `valuation_overview`, `key_takeaways`, "
             f"`tagline`) may state a single fair-value or point-target number — no weighted "
-            f"average, no midpoint, no 'approx $X' — and you must NEVER phrase any figure as "
-            f"'the price target is $X' / 'a 12-month price target of $X'. The point IS "
+            f"average, no midpoint, no 'approx {sym}X' — and you must NEVER phrase any figure as "
+            f"'the price target is {sym}X' / 'a 12-month price target of {sym}X'. The point IS "
             f"withheld; calling any number 'the target' directly contradicts the withheld "
             f"headline the reader sees on the cover. You MAY cite the per-method valuation "
             f"RANGE and the market-implied growth/price above to frame the direction. Do NOT "
@@ -212,7 +216,7 @@ def build_thesis_prompt(
         thesis_prompt = (
             f"{thesis_prompt}\n\n"
             f"AUTHORITATIVE PRICE TARGET (do not deviate): "
-            f"${canonical_target:.2f}\n"
+            f"{money(canonical_target)}\n"
             f"AUTHORITATIVE CURRENT MARKET PRICE (do not deviate): {market_price_str}\n"
             f"AUTHORITATIVE RECOMMENDATION (do not deviate): "
             f"{canonical_verdict} (confidence: {conf_str})\n"
@@ -230,7 +234,7 @@ def build_thesis_prompt(
             f"the verdict is consistent with the upside. "
             f"Wherever the narrative mentions 'current share price / market price', it "
             f"MUST use the authoritative market price above ({market_price_str}); never "
-            f"substitute the price target (${canonical_target:.2f}) or any price from "
+            f"substitute the price target ({money(canonical_target)}) or any price from "
             f"memory. The gap of the target vs the market price IS the implied upside "
             f"above ({upside_str}) — do not compute a different percentage."
             f"{market_implied_line}"
@@ -365,12 +369,12 @@ def build_thesis_prompt(
         if vs_for_prompt.current_price > 0:
             _whitelist_parts.append(
                 f"  - valuation_synthesis.current_price (current market price): "
-                f"${vs_for_prompt.current_price:.2f}"
+                f"{money(vs_for_prompt.current_price)}"
             )
         for m in vs_for_prompt.methods:
             _whitelist_parts.append(
                 f"  - valuation_synthesis.methods['{m.name}']: "
-                f"low=${m.low:.2f}, mid=${m.mid:.2f}, high=${m.high:.2f}"
+                f"low={money(m.low)}, mid={money(m.mid)}, high={money(m.high)}"
             )
         # Method fidelity: the LLM narrated methods that were never run (a bank whose
         # actual methods are P/B + P/E + residual income narrated as "DDM was used" —
@@ -395,7 +399,7 @@ def build_thesis_prompt(
         # is exactly the honest narrative.
         if not point_withheld and vs_for_prompt.weighted_price is not None:
             _whitelist_parts.append(
-                f"  - valuation_synthesis.weighted_price: ${vs_for_prompt.weighted_price:.2f}"
+                f"  - valuation_synthesis.weighted_price: {money(vs_for_prompt.weighted_price)}"
             )
     if isinstance(pa_for_prompt, PeerComps):
         # Pre-format to the SAME caliber the frontend peer table renders (multiples
@@ -428,7 +432,7 @@ def build_thesis_prompt(
     if isinstance(fm_for_prompt, DCFResult):
         dcf_for_prompt: DCFResult = fm_for_prompt
         _whitelist_parts.append(
-            f"  - financial_modeling.implied_price: ${dcf_for_prompt.implied_price:.2f}"
+            f"  - financial_modeling.implied_price: {money(dcf_for_prompt.implied_price)}"
         )
         _whitelist_parts.append(f"  - financial_modeling.wacc: {dcf_for_prompt.wacc:.4f}")
         _whitelist_parts.append(
@@ -464,7 +468,7 @@ def build_thesis_prompt(
             if mi_for_prompt.ceiling_price is not None:
                 _whitelist_parts.append(
                     f"  - financial_modeling.market_implied.ceiling_price "
-                    f"(implied price at growth_ceiling): ${mi_for_prompt.ceiling_price:.2f}"
+                    f"(implied price at growth_ceiling): {money(mi_for_prompt.ceiling_price)}"
                 )
     if xbrl_snap:
         _whitelist_parts.append("  - xbrl_facts_snapshot.*: (injected above in structured data)")
@@ -482,7 +486,7 @@ def build_thesis_prompt(
         for seg in segment_overview.segments:
             label = sanitize_untrusted_text(seg.name, max_len=80)
             share_str = f"{seg.revenue_share:.1%}" if seg.revenue_share is not None else "n/a"
-            rev_str = f"${seg.revenue / 1e9:.2f}B" if seg.revenue is not None else "n/a"
+            rev_str = money_compact(seg.revenue) if seg.revenue is not None else "n/a"
             _whitelist_parts.append(
                 f"      · {label}: revenue {rev_str}, {share_str} of segment total"
             )

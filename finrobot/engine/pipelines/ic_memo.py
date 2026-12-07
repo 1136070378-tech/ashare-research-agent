@@ -33,6 +33,7 @@ from finrobot.engine.compute.coordinators.dcf_seed import fetch_forward_growth
 from finrobot.engine.compute.coordinators.historical_extractor import fetch_historical_metrics
 from finrobot.engine.compute.operators.lbo import calculate_lbo
 from finrobot.engine.compute.operators.lbo_seed import seed_lbo_inputs
+from finrobot.engine.data.ashare import money
 from finrobot.engine.data.types import DataType
 from finrobot.engine.deps import FinRobotDeps
 from finrobot.engine.models.financial import (
@@ -152,7 +153,7 @@ async def _execute_ic_financials(
     moic_str = f"{lbo_result.moic:.1f}×" if lbo_result.moic is not None else "N/A"
     irr_str = f"{lbo_result.irr:.1%}" if lbo_result.irr is not None else "N/A"
     text = (
-        f"DCF: ${dcf_result.implied_price:.2f}/share "
+        f"DCF: {money(dcf_result.implied_price)}/share "
         f"(WACC {dcf_result.wacc:.1%}). "
         f"LBO: {moic_str} MOIC, {irr_str} IRR "
         f"({lbo_inputs.holding_period_years}yr hold)."

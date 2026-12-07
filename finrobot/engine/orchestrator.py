@@ -21,6 +21,7 @@ from finrobot.engine.compute.coordinators.dcf_seed import seed_dcf_inputs_for_ti
 from finrobot.engine.compute.coordinators.news import render_news_for_prompt
 from finrobot.engine.compute.operators.monte_carlo import MonteCarloResult, deterministic_seed
 from finrobot.engine.compute.operators.monte_carlo import run_monte_carlo as run_monte_carlo_sim
+from finrobot.engine.data.ashare import money
 from finrobot.engine.data.interface import ProviderError
 from finrobot.engine.data.normalize import NormalizedPrice
 from finrobot.engine.data.ticker import validate_ticker
@@ -134,7 +135,7 @@ def _format_delta_for_tool(delta: SemanticDelta) -> str:
 
 
 def _money(v: float | None) -> str:
-    return f"${v:,.2f}" if v is not None else "—"
+    return money(v)
 
 
 def _format_monte_carlo_for_tool(

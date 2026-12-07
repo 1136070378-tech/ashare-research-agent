@@ -1,5 +1,6 @@
 import math
 from statistics import median, mean
+from finrobot.engine.data.ashare import is_a_share
 from finrobot.engine.models.financial import CompanyFinancials, FinancialData, PeerComps
 
 
@@ -251,10 +252,22 @@ def calculate_multiples(company: CompanyFinancials) -> CompanyFinancials:
     def _gate(label: str, raw: float | None, lo: float, hi: float) -> float | None:
         gated = _sanity(raw, lo, hi)
         if raw is not None and gated is None:
-            result.sanity_drops.append(
-                f"{label} {raw:.2f}x outside sanity bounds [{lo:g}, {hi:g}]x — "
-                f"excluded from peer medians (likely unit / FX / caliber artifact)"
-            )
+            if is_a_share(company.ticker):
+                # A 股的高倍数是真实市场状态，不是数据事故。微利股（归母净利润
+                # 接近盈亏平衡）算出的 P/E 天然几百上千倍；科创板/创业板又有大量
+                # 未盈利上市主体。把它标成「unit / FX / caliber artifact」会让
+                # 读者去排查一个并不存在的汇率或单位问题。
+                # 排除出中位数的理由只有一个：微利分母让这个倍数不携带估值信息。
+                result.sanity_drops.append(
+                    f"{label} {raw:.2f}x 超出合理区间 [{lo:g}, {hi:g}]x —— "
+                    f"已从同业中位数中剔除。原因是分母接近盈亏平衡（微利/亏损边缘），"
+                    f"该倍数不携带估值信息；A 股无汇率或单位问题（财报与报价同为人民币）。"
+                )
+            else:
+                result.sanity_drops.append(
+                    f"{label} {raw:.2f}x outside sanity bounds [{lo:g}, {hi:g}]x — "
+                    f"excluded from peer medians (likely unit / FX / caliber artifact)"
+                )
         return gated
 
     # EV (and the EV-based multiples) only when BOTH net-debt components are
@@ -381,19 +394,26 @@ def calculate_core_pe(comps: PeerComps) -> PeerComps:
         if is_target and not in_band:
             if own is not None:
                 result.warnings.append(
-                    f"Target effective tax rate {own:.1%} outside the core band "
-                    f"[{CORE_TAX_RATE_MIN:.0%}, {CORE_TAX_RATE_MAX:.0%}]; "
-                    f"core P/E uses substitute rate {rate:.1%}"
+                    f"目标公司有效税率 {own:.1%} 超出核心区间 "
+                    f"[{CORE_TAX_RATE_MIN:.0%}, {CORE_TAX_RATE_MAX:.0%}]，"
+                    f"核心 P/E 改用替代税率 {rate:.1%}（同业中位数）。"
+                    f"越界通常是税前利润接近盈亏平衡导致税率被放大，"
+                    f"并非税负异常；替代税率仅用于 NOPAT 口径归一，不改动报表原值。"
                 )
             else:
                 result.warnings.append(
-                    f"Target effective tax rate unavailable; "
-                    f"core P/E uses substitute rate {rate:.1%}"
+                    f"目标公司有效税率不可得（税前利润 ≤ 0 或未披露），"
+                    f"核心 P/E 改用替代税率 {rate:.1%}（同业中位数）。"
                 )
         nopat = ebit * (1 - rate)
         c.core_net_income = nopat
+        raw_core_pe = c.market_cap / nopat if nopat > 0 else None
+        # 保留未设门的原值（见 CompanyFinancials.core_pe_ratio_raw 的注释）：
+        # 拒绝守卫必须看到真实倍数，否则微利公司的 850x core P/E 会被 sanity
+        # band 置空，守卫误判为「无法比较」而放行一个不可信的重估前提。
+        c.core_pe_ratio_raw = raw_core_pe
         c.core_pe_ratio = _sanity(
-            c.market_cap / nopat if nopat > 0 else None,
+            raw_core_pe,
             PEER_PE_SANITY_MIN,
             PEER_PE_SANITY_MAX,
         )

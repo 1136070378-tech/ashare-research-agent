@@ -33,6 +33,7 @@ from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from typing import Any, Final
 
+from finrobot.engine.data.ashare import money
 from finrobot.engine.models.financial import (
     DCFResult,
     DDMResult,
@@ -294,7 +295,7 @@ def aggregate_valuation(
         # Surface WHY (with the marker so build_valuation_synthesis forwards it to
         # vs.warnings and the headline), rather than dropping it silently.
         warnings.append(
-            f"dcf: implied share price ≤ 0 (${dcf.implied_price:,.2f}: equity is negative/zero "
+            f"dcf: implied share price ≤ 0 ({money(dcf.implied_price)}: equity is negative/zero "
             "after subtracting net debt from enterprise value) — DCF method does not apply — "
             "method withheld"
         )
@@ -357,7 +358,7 @@ def aggregate_valuation(
         # warning; only a provided-but-degenerate DDM surfaces a reason (with the
         # marker) instead of falling out silently.
         warnings.append(
-            f"ddm: equity value per share ≤ 0 (${ddm.equity_value_per_share:,.2f}) — "
+            f"ddm: equity value per share ≤ 0 ({money(ddm.equity_value_per_share)}) — "
             "DDM method does not apply to this name — method withheld"
         )
 
@@ -642,7 +643,9 @@ def _comps_pe_method(
             refusal = _comps_median_refusal(
                 peer_comps.median_core_pe,
                 peer_comps.core_pe_sample_n,
-                peer_comps.target.core_pe_ratio,
+                # 用**未设门**的自身 core P/E：设门后的 None 会让守卫误判为
+                # 「无法比较」而放行（详见 CompanyFinancials.core_pe_ratio_raw）。
+                peer_comps.target.core_pe_ratio_raw,
                 "core P/E",
             )
             if refusal is not None:
@@ -819,7 +822,7 @@ def _comps_pb_method(
         source="peer_median_pb × target_book_value_per_share (cyclical book-value caliber, primary multiple)",
         assumptions=(
             f"anchored to peer median P/B {median_pb:.2f}× × book value per share "
-            f"${target_bvps:,.2f}{roe_note}"
+            f"{money(target_bvps)}{roe_note}"
         ),
     )
 
@@ -889,7 +892,7 @@ def _ri_assumptions(ri: RIResult) -> str:
     base = (
         f"cost of equity {ri.cost_of_equity:.1%} · trailing ROE {ri.return_on_equity:.1%} "
         f"(excess {ri.excess_return:+.1%}) · justified P/B {ri.justified_pb:.2f}× book "
-        f"${ri.book_value_per_share:.2f}"
+        f"{money(ri.book_value_per_share)}"
     )
     if ri.forward_return_on_equity is not None:
         base += f" · forward (FY1 consensus) ROE {ri.forward_return_on_equity:.1%} → recovery band"
@@ -1101,6 +1104,25 @@ def _ev_ebitda_method(
             )
             if abs(ratio - 1.0) > _RERATING_DISCLOSURE_THRESHOLD and warnings is not None:
                 shift = "expand" if ratio > 1.0 else "compress"
+                mismatch = max(current_implied, band_mid) / min(current_implied, band_mid)
+                # 前提守卫与 comps_* 同源：把「回归自身 5 年倍数中位」当作定价依据，
+                # 与「收敛到同业中位」是同一类未证成的重估前提。comps_* 在两者相差
+                # >10x 时直接withhold 方法（_comps_median_refusal），这里此前只做
+                # 披露 —— 同一个前提、两种待遇，会让一条 9x 的同业收敛被拒、而一条
+                # 9x 的自身均值回归照常定价。统一按 _COMPS_MULTIPLE_MISMATCH_MAX
+                # 把关：超过即 withold（不是把警告换个说法），因为此时该方法给出
+                # 的价格几乎全部来自「倍数会回到历史中位」这一未证假设。
+                if mismatch > _COMPS_MULTIPLE_MISMATCH_MAX:
+                    warnings.append(
+                        f"ev_ebitda: the target's own price-implied EV/TTM-EBITDA "
+                        f"{current_implied:.1f}× is {mismatch:.1f}x away from its own 5-year "
+                        f"trailing band mid {band_mid:.1f}× "
+                        f"(> {_COMPS_MULTIPLE_MISMATCH_MAX:.0f}x) — reverting to the own-history "
+                        f"mid presumes a multiple shift the market has never sustained; "
+                        f"the same premise guard that withholds a >{_COMPS_MULTIPLE_MISMATCH_MAX:.0f}x "
+                        f"peer-convergence applies here — method withheld"
+                    )
+                    return None
                 warnings.append(
                     f"ev_ebitda: reverting the target to its own 5-year historical multiple "
                     f"implies its price-implied EV/TTM-EBITDA must {shift} from "
