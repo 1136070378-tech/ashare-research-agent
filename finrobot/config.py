@@ -115,12 +115,10 @@ class ProviderConfig(BaseModel):
 
 # Built-in presets. A pre-existing custom DeepSeek entry keeps its own endpoint.
 #
-# ``models`` is a short list of *suggestions* only — the model id field in the UI
-# is free text, so the user can run any model the provider exposes (we can't keep
-# a complete, current list of every model id, and don't pretend to).
+# ``models`` supplies presets. Users can also enter model IDs manually.
 DEEPSEEK_PRESET = ProviderConfig(
     id="deepseek", label="DeepSeek", kind="openai-compatible",
-    base_url="https://api.deepseek.com", models=["deepseek-chat", "deepseek-reasoner"],
+    base_url="https://api.deepseek.com", models=["deepseek-flash", "deepseek-v4-pro"],
 )
 
 BUILTIN_PROVIDERS: tuple[ProviderConfig, ...] = (
@@ -556,6 +554,11 @@ class FinRobotSettings(BaseSettings):
                 openai_provider = OpenAIProvider(
                     openai_client=openai_provider.client.with_options(max_retries=request_retries)
                 )
+            if cfg is DEEPSEEK_PRESET:
+                # The DeepSeek profile preserves reasoning content across tool calls.
+                from pydantic_ai.providers.deepseek import DeepSeekProvider
+
+                return OpenAIChatModel(model_id, provider=DeepSeekProvider(openai_client=openai_provider.client))
             return OpenAIChatModel(model_id, provider=openai_provider)
         elif cfg.kind == "test":
             from pydantic_ai.models.test import TestModel

@@ -173,8 +173,11 @@ async def history(request: Request, ticker: str = "", page: int = Query(1, ge=1,
         attachments = await state.run_store.list_artifacts(run.run_id)
         path = next((a.file_path for a in attachments if a.format == "json" and a.file_path), "")
         result = run.result_json if isinstance(run.result_json, dict) else {}
+        structured = result.get("structured_data")
+        financials = structured.get("data_collection") if isinstance(structured, dict) else None
         run_rows.append({
             "id": run.run_id, "ticker": run.ticker, "time": run.created_at,
+            "company": _company_name(financials),
             "status": run.status, "model": run.model_snapshot, "language": run.language,
             "requirements": run.research_requirements, "pipeline": run.pipeline_type,
             "warnings": result.get("warnings") or [], "failed_validations": result.get("failed_validations") or [],
@@ -190,6 +193,7 @@ async def history(request: Request, ticker: str = "", page: int = Query(1, ge=1,
             continue
         report_rows.append({
             "ticker": artifact.ticker, "time": artifact.meta.created_at, "artifact": artifact.id,
+            "company": _company_name(artifact.inputs.raw_data),
             "status": None, "model": artifact.meta.model_snapshot, "language": artifact.meta.language,
             "requirements": artifact.meta.research_requirements,
             "pipeline": "research" if artifact.type == "equity_research" else artifact.type,
@@ -200,9 +204,17 @@ async def history(request: Request, ticker: str = "", page: int = Query(1, ge=1,
     legacy = None
     if old and (variants is None or old.ticker in variants) and not await state.artifact_store.exists(old.id):
         legacy = {"artifact": old.id, "ticker": old.ticker, "time": old.meta.created_at, "model": old.meta.model_snapshot,
+                  "company": _company_name(old.inputs.raw_data),
                   "warnings": [*old.outputs.warnings, *old.compute_version.formula_warnings]}
     return {"runs": run_rows, "reports": report_rows, "legacy": legacy, "legacy_error": legacy_error,
             "more": len(runs) > 20 or len(reports) > 20}
+
+
+def _company_name(snapshot: object) -> str | None:
+    name = snapshot.get("company_name") if isinstance(snapshot, dict) else None
+    if isinstance(name, str):
+        return name.strip() or None
+    return None
 
 
 def _delete_legacy_export(artifact_id: str) -> int:
