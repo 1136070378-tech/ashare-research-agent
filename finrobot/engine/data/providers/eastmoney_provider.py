@@ -41,6 +41,7 @@ import httpx
 
 from finrobot.engine.data.interface import DataProvider, DataResult, ProviderError
 from finrobot.engine.data.types import DataType
+from finrobot.engine.models.a_share_governance import read_eastmoney_ownership
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +61,7 @@ _SUPPORTED = [
     DataType.FINANCIALS,
     DataType.NEWS,
     DataType.MARKET_ANNOUNCEMENTS,
+    DataType.A_SHARE_HOLDER_SNAPSHOT,
     DataType.PROFILE,
     DataType.PEER_CANDIDATES,
     DataType.FORWARD_ESTIMATES,
@@ -218,6 +220,8 @@ class EastMoneyProvider(DataProvider):
                 data={"announcements": records}, provider=self.name, ticker=info["ticker"],
                 data_type=dt, timestamp=datetime.now(tz=timezone.utc),
             )
+        if dt == DataType.A_SHARE_HOLDER_SNAPSHOT:
+            return await self._fetch_holder_snapshot(info)
         if dt == DataType.PROFILE:
             return await self._fetch_profile(info)
         if dt == DataType.PEER_CANDIDATES:
@@ -711,6 +715,9 @@ class EastMoneyProvider(DataProvider):
         revenue = _pick(inc_a, "TOTAL_OPERATE_INCOME", "OPERATE_INCOME")
         net_income = _pick(inc_a, "PARENT_NETPROFIT")
         op_income = _pick(inc_a, "OPERATE_PROFIT")
+        op_margin = _pct(_pick(main_a, "YYLRL"))
+        if op_margin is None and op_income is not None and revenue is not None and revenue > 0:
+            op_margin = op_income / revenue
         ebitda = _derive_ebitda(inc_a, cf_a)
         if ebitda is None and op_income is not None:
             # 报表未给折旧摊销时退化为营业利润，并在 warnings 里说明 ——
@@ -743,7 +750,7 @@ class EastMoneyProvider(DataProvider):
             "ebitda": ebitda,
             "operating_income": op_income,
             "gross_margin": _pct(_pick(main_a, "XSMLL")),
-            "operating_margin": _pct(_pick(main_a, "YYLRL")),
+            "operating_margin": op_margin,
             "net_margin": _pct(_pick(main_a, "JLRL")),
             "market_cap": val.get("market_cap") if isinstance(val, dict) else None,
             "shares_outstanding": _shares_outstanding(val),
@@ -849,6 +856,9 @@ class EastMoneyProvider(DataProvider):
                     ebitda = op
                     if not any("折旧摊销" in w for w in warnings):
                         warnings.append(f"{fy} 现金流量表未提供折旧摊销，EBITDA 以营业利润近似")
+            eps = _pick(inc_a, "BASIC_EPS")
+            if eps is None:
+                eps = _pick(main_a, "EPSJB")
             yearly.append(
                 {
                     # load_yearly_financials 只认 fiscal_year / date 两个键名。
@@ -857,6 +867,7 @@ class EastMoneyProvider(DataProvider):
                     "ticker": info["ticker"],
                     "revenue": _pick(inc_a, "TOTAL_OPERATE_INCOME", "OPERATE_INCOME"),
                     "net_income": _pick(inc_a, "PARENT_NETPROFIT"),
+                    "eps": eps,
                     "ebitda": ebitda,
                     "operating_income": _pick(inc_a, "OPERATE_PROFIT"),
                     "total_debt": _sum_fields(
@@ -1056,6 +1067,29 @@ class EastMoneyProvider(DataProvider):
             if len(records) >= limit:
                 break
         return records
+
+    async def _fetch_holder_snapshot(self, info: dict[str, Any]) -> DataResult:
+        market = "SH" if info["suffix"] == "SS" else info["suffix"]
+        symbol = market + info["code"]
+        base = "https://emweb.securities.eastmoney.com/PC_HSF10/ShareholderResearch"
+        payload = await self._get_json(base + "/PageAjax", {"code": symbol})
+        if not isinstance(payload, dict) or not any(isinstance(payload.get(key), list) for key in ("sdgd", "sjkzr")):
+            raise ProviderError("东方财富股东研究返回的数据格式无法识别。")
+        snapshot = read_eastmoney_ownership(
+            payload,
+            _eastmoney_secucode(info),
+            f"{base}/Index?code={symbol}&type=web",
+            datetime.now(timezone.utc),
+        )
+        if not snapshot.controllers and not snapshot.holders:
+            raise ProviderError("东方财富未返回该标的的有效股东快照。")
+        return DataResult(
+            data=snapshot.model_dump(mode="json"),
+            provider=self.name,
+            ticker=info["ticker"],
+            data_type=DataType.A_SHARE_HOLDER_SNAPSHOT,
+            timestamp=snapshot.retrieved_at,
+        )
 
     async def _fetch_profile(self, info: dict[str, Any]) -> DataResult:
         rows = await self._datacenter(

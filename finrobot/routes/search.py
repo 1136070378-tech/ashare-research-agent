@@ -1,22 +1,18 @@
 """Search routes -- ticker autocomplete over A-shares and the local SEC index.
 
 ``GET /api/search/symbols?q=ap`` returns market-cap-ranked ``{symbol, name}``
-suggestions from the in-memory index (``engine/data/symbol_index``). The lookup
-never touches a live provider per keystroke and never raises: an unwarmed or
-unavailable index returns an empty list so the homepage search box still works
-without suggestions (core contract ②: degrade, never refuse).
+suggestions from the in-memory SEC index. An unavailable index returns an
+empty list so direct ticker entry still works.
 
-A-share branch: the SEC index only carries US listings, so a query that looks
-like an A-share code (6 digits / ``000505.SZ`` / ``SH600519``) is resolved
-against EastMoney's public suggest endpoint instead. Without this, every
-A-share ticker — the market this deployment actually targets — would come back
-empty and the UI would wrongly report "A-shares not supported".
+A-share codes and explicit A-share name or code searches use EastMoney's
+public suggest endpoint. Other searches use the local SEC index.
 """
 
 from __future__ import annotations
 
 import logging
 import re
+from typing import Literal
 
 import httpx
 from fastapi import APIRouter, Query
@@ -40,9 +36,7 @@ _EM_SUGGEST_URL = "https://searchapi.eastmoney.com/api/suggest/get"
 _EM_SUGGEST_TOKEN = "D43BF722C8E33BDC906FB84D85E326E8"
 _EM_TIMEOUT = 6.0
 
-# A-share code shapes we route to EastMoney: bare 6 digits, or the same with an
-# exchange suffix / prefix. Prefix search (e.g. "0005") is intentionally NOT
-# routed — a live call per keystroke would be slow and rate-limit prone.
+# Exact A-share codes also use EastMoney without an explicit market filter.
 _A_SHARE_RE = re.compile(r"^(?:(?:SH|SZ|BJ)\s*)?(\d{6})(?:\.(?:SH|SZ|BJ|SS))?$", re.IGNORECASE)
 
 
@@ -65,8 +59,8 @@ def _a_share_code(q: str) -> str | None:
     return m.group(1) if m else None
 
 
-async def _search_a_share(code: str, limit: int) -> list[SymbolSuggestion]:
-    """Resolve an A-share code to ``{symbol, name}`` via EastMoney suggest.
+async def _search_a_share(query: str, limit: int) -> list[SymbolSuggestion]:
+    """Resolve an A-share name or code to ``{symbol, name}`` via EastMoney suggest.
 
     Returns ``[]`` on any failure — a live lookup must never break the search
     box, which has to keep working (just without suggestions) when offline.
@@ -76,7 +70,7 @@ async def _search_a_share(code: str, limit: int) -> list[SymbolSuggestion]:
             resp = await client.get(
                 _EM_SUGGEST_URL,
                 params={
-                    "input": code,
+                    "input": query,
                     "type": 14,
                     "token": _EM_SUGGEST_TOKEN,
                     "count": limit,
@@ -89,10 +83,11 @@ async def _search_a_share(code: str, limit: int) -> list[SymbolSuggestion]:
         table = (resp.json() or {}).get("QuotationCodeTable") or {}
         rows = table.get("Data") or []
     except Exception as exc:  # noqa: BLE001 — degrade, never raise
-        logger.warning("东财 suggest 查询失败 %s: %s", code, exc)
+        logger.warning("东财 suggest 查询失败: %s", exc)
         return []
 
     out: list[SymbolSuggestion] = []
+    seen: set[str] = set()
     for row in rows:
         # Classify separates AStock from OTCFUND / Index / Bond — keep stocks only,
         # otherwise "000505" would also suggest a money-market fund.
@@ -100,7 +95,8 @@ async def _search_a_share(code: str, limit: int) -> list[SymbolSuggestion]:
             continue
         symbol = str(row.get("Code") or "").strip()
         name = str(row.get("Name") or "").strip()
-        if symbol and name:
+        if re.fullmatch(r"[0-9]{6}", symbol) and name and symbol not in seen:
+            seen.add(symbol)
             out.append(SymbolSuggestion(symbol=symbol, name=name))
         if len(out) >= limit:
             break
@@ -112,16 +108,18 @@ async def search_symbols(
     request: Request,
     q: str = Query("", description="Partial ticker symbol or company name."),
     limit: int = Query(8, ge=1, le=25),
+    market: Literal["all", "ashare"] = "all",
 ) -> SymbolSearchResponse:
     """Ticker autocomplete: ``ap`` -> AAPL / AMAT / APH … ranked by market cap.
 
-    A-share codes are resolved live against EastMoney; everything else falls
-    through to the local SEC index. Empty / junk / unknown queries return an
-    empty list (HTTP 200), never an error.
+    A-share codes or an explicit A-share search go to EastMoney. Other
+    queries fall through to the local SEC index.
     """
     code = _a_share_code(q)
-    if code:
-        return SymbolSearchResponse(query=q, results=await _search_a_share(code, limit))
+    if market == "ashare" or code:
+        query = code or q.strip()
+        results = await _search_a_share(query, limit) if 0 < len(query) <= 32 else []
+        return SymbolSearchResponse(query=q, results=results)
 
     deps = getattr(request.app.state, "deps", None)
     settings = getattr(deps, "settings", None)

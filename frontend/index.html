@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <title>A 股 AI 研报平台</title>
-  <link rel="stylesheet" href="/workspace-assets/workspace.css">
-  <script type="module" src="/workspace-assets/workspace.js"></script>
+  <link rel="stylesheet" href="/workspace-assets/workspace.css?v=2">
+  <script type="module" src="/workspace-assets/workspace.js?v=2"></script>
 </head>
 <body class="workspace">
   <aside class="sidebar" aria-label="工作台导航">
@@ -33,16 +33,21 @@
         <section id="research-view" class="research-view" aria-labelledby="research-title">
           <div class="research-intro">
             <h1 id="research-title" tabindex="-1">研究一只股票</h1>
-            <p>输入股票代码，生成个股研究报告</p>
+            <p>搜索股票名称或代码，生成个股研究报告</p>
           </div>
 
           <form id="research-form" class="composer">
-            <label for="ticker" class="stock-label">股票代码</label>
-            <div class="stock-entry">
-              <input id="ticker" placeholder="例如 600519 或 000001.SZ" maxlength="32" autocomplete="off" spellcheck="false"
-                aria-describedby="security" required>
-              <button id="lookup" class="button secondary" type="button">验证股票</button>
+            <label for="ticker" class="stock-label">股票名称或代码</label>
+            <div class="stock-search">
+              <div class="stock-entry">
+                <input id="ticker" placeholder="例如 贵州茅台或 600519" maxlength="32" autocomplete="off" spellcheck="false"
+                  role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="stock-suggestions"
+                  aria-describedby="stock-search-message security" required>
+                <button id="lookup" class="button secondary" type="button">验证股票</button>
+              </div>
+              <ul id="stock-suggestions" class="stock-suggestions" role="listbox" aria-label="匹配的 A 股" hidden></ul>
             </div>
+            <p id="stock-search-message" class="message" role="status" hidden></p>
             <p id="security" class="message" role="status" hidden></p>
 
             <details class="question-disclosure" id="question-options">

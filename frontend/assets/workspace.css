@@ -123,16 +123,7 @@ td details { margin-top: 4px; }
 td .warnings { min-width: 230px; margin-bottom: 4px; }
 .pagination { display: flex; justify-content: flex-end; gap: 8px; align-items: center; margin-top: 8px; }
 footer { padding: 13px 20px 24px; text-align: center; color: var(--muted); font-size: .87rem; }
-.report-layout { max-width: 1040px; }
-.report-meta { display: flex; flex-wrap: wrap; gap: 10px 22px; margin-top: 12px; }
-.report-layout .report-reading {
-  margin-top: 24px; padding: clamp(22px, 5vw, 56px) clamp(18px, 5.5vw, 64px);
-}
-.report-reading > h2, .report-format { max-width: 740px; margin-inline: auto; }
-.report-reading > h2 {
-  padding-bottom: 22px; margin-bottom: 30px; border-bottom: 1px solid var(--line);
-  font-size: clamp(24px, 3.2vw, 34px);
-}
+.report-format { max-width: 740px; margin-inline: auto; }
 .report-format { color: #353539; font-size: 1.12rem; line-height: 1.9; overflow-wrap: anywhere; }
 .report-format > :is(p, ul, ol, blockquote, .table-scroll) { margin-block: 0 1.15em; }
 .report-format > :is(h2, h3) {
@@ -238,7 +229,19 @@ footer { padding: 13px 20px 24px; text-align: center; color: var(--muted); font-
 }
 .stock-entry input:focus-visible { outline: none; }
 .stock-entry .button { font-size: .86rem; border-radius: 8px; min-height: 35px; }
-.composer #security { margin: 7px 2px 0; font-size: .88rem; }
+.stock-search { position: relative; }
+.stock-suggestions {
+  position: absolute; z-index: 8; inset: calc(100% + 5px) 0 auto;
+  list-style: none; margin: 0; padding: 5px; max-height: 260px; overflow-y: auto;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: 0 8px 24px #18181b14;
+}
+.stock-suggestions li {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  min-height: 39px; padding: 6px 10px; border-radius: 7px; cursor: pointer;
+}
+.stock-suggestions li:hover, .stock-suggestions li[aria-selected="true"] { background: var(--surface-muted); }
+.composer :is(#security, #stock-search-message) { margin: 7px 2px 0; font-size: .88rem; }
 .question-disclosure { margin: 10px 0 0; }
 .composer-control {
   display: inline-flex; align-items: center; gap: 8px; min-height: 34px; padding: 4px 8px;

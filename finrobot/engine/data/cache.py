@@ -151,6 +151,8 @@ _TTL_SECONDS: dict[str, int] = {
     DataType.QUOTE: 60,  # 1 minute — aligns with the QuoteCache batch TTL
     DataType.NEWS: 1800,  # 30 minutes
     DataType.MARKET_ANNOUNCEMENTS: 1800,
+    DataType.A_SHARE_HOLDER_SNAPSHOT: 86400,
+    DataType.A_SHARE_GOVERNANCE_DISCLOSURES: 1800,
     # Catalysts derive from NEWS via an LLM classify pass — align the TTL with
     # NEWS (30 min) so the calendar refreshes on the same cadence as its source.
     DataType.CATALYST: 1800,  # 30 minutes

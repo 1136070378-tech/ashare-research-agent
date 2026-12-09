@@ -32,6 +32,7 @@ from finrobot.engine.data.normalize.contracts import (
     financials_with_display_price,
 )
 from finrobot.engine.data.types import DataType
+from finrobot.engine.models.a_share_governance import AShareGovernance
 from finrobot.engine.models.financial import CatalystAnalysis, CatalystEvent, StepOutput
 from finrobot.engine.pipelines.protocols import ArtifactBuilder, ProgressCallback
 from finrobot.engine.pipelines.result import PipelineResult
@@ -1051,6 +1052,12 @@ class Pipeline:
                     continue
                 if name == "a_share_peer_candidates":
                     continue  # Provider quotes are for the report's reference table only.
+                if name == "ownership_governance_analysis" and isinstance(model, AShareGovernance):
+                    sc_parts.append(
+                        "A-share controllers, shareholders and public governance disclosures are "
+                        "shown separately from the narrative. Do not infer omitted ownership facts."
+                    )
+                    continue
                 if name == "a_share_eps_consensus":
                     if isinstance(model, dict) and model.get("estimates"):
                         sc_parts.append(

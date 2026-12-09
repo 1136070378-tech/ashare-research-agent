@@ -49,9 +49,10 @@ def build_provider_chain(settings: Any) -> list[Any]:
     # 该 provider 会抛 ProviderError，DataLayer 自动落到后面的 yfinance，
     # 所以把它放首位不会影响美股路径。无需 API key，公开接口。
     try:
+        from finrobot.engine.data.providers.cninfo_disclosures import CninfoDisclosuresProvider
         from finrobot.engine.data.providers.eastmoney_provider import EastMoneyProvider
 
-        providers.append(EastMoneyProvider())
+        providers.extend((EastMoneyProvider(), CninfoDisclosuresProvider()))
     except ImportError:
         # httpx 缺失等 —— A 股不可用，但引擎必须照常启动（美股不受影响）。
         logger.warning("EastMoney provider 未注册（依赖缺失），A 股数据不可用")

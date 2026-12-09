@@ -202,7 +202,7 @@ def _build_from_yearly(
     oi_list: list[float] = []
     operating_margin_list: list[float | None] = []
     ni_list: list[float] = []
-    eps_list: list[float] = []
+    eps_list: list[float | None] = []
     sga_list: list[float] = []
     sga_ratio_list: list[float | None] = []
     ocf_list: list[float] = []
@@ -227,7 +227,7 @@ def _build_from_yearly(
         ebitda = raw_ebitda or 0.0
         oi = raw_oi or 0.0
         ni = (_safe_float(data.get("net_income")) or 0.0) * fx_rate
-        eps = (_safe_float(data.get("eps")) or 0.0) * fx_rate
+        eps = _fx(_safe_float(data.get("eps")), fx_rate)
         sga = raw_sga or 0.0
 
         rev_positive = rev > 0
@@ -305,6 +305,7 @@ def _build_from_yearly(
         operating_margin=operating_margin_list,
         net_income=ni_list,
         eps=eps_list,
+        eps_data_available=any(eps is not None for eps in eps_list),
         pe_ratio=pe_list,
         cagr_revenue=cagr,
         ticker=ticker,

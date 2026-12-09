@@ -1,0 +1,131 @@
+/* The same light palette is used on screen and in downloaded HTML reports. */
+:root {
+  color-scheme: light;
+  --bg-void: #fafafa;
+  --bg-deep: #f4f4f5;
+  --bg-card: #fff;
+  --bg-elevated: #f4f4f5;
+  --bg-overlay: #fffffff5;
+  --bg-card-deep: #fff;
+  --bg-card-faint: #fafafa;
+  --bg-card-overlay: #fff;
+  --bg-card-translucent: #fff;
+  --bg-card-50: #f4f4f5;
+  --bg-input: #fafafa;
+  --bg-sticky-78: #fafafa;
+  --bg-sticky-88: #fafafa;
+  --bg-sticky-92: #fafafa;
+  --bg-4: #ededf0;
+  --border-faint: #eeeef0;
+  --border-soft: #e4e4e7;
+  --border-glow: #a1a1aa;
+  --border-grid: #e4e4e7;
+  --border-hairline: #eeeef0;
+  --text-primary: #18181b;
+  --text-secondary: #353539;
+  --text-muted: #616167;
+  --text-dim: #6b6b73;
+  --primary: #29292e;
+  --primary-soft: #ededf0;
+  --accent-hover: #45454c;
+  --accent-cyan: #315976;
+  --accent-cyan-soft: #edf3f8;
+  --accent-cyan-glow-soft: #dbe8f0;
+  --secondary: #484d68;
+  --secondary-soft: #f0f1f5;
+  --secondary-soft-alt: #f6f6f9;
+  --secondary-edge: #dedfe7;
+  --secondary-hover: #f4f4f5;
+  --secondary-strong: #dedfe7;
+  --secondary-glow: transparent;
+  --secondary-glow-soft: transparent;
+  --success: #1b664b;
+  --success-soft: #e7f6ef;
+  --warning: #81521b;
+  --warning-soft: #fff4df;
+  --danger: #a13a40;
+  --danger-soft: #fff0f0;
+  --accent-amber: #81521b;
+  --neutral: #616167;
+  --surface-2: #f4f4f5;
+  --table-surface: #fafafa;
+  --ff-label-bg: #fafafa;
+  --wash-white-015: #fafafa;
+  --wash-white-03: #f7f7f8;
+  --wash-white-04: #f4f4f5;
+  --surface-panel-40: #fff;
+  --surface-panel-50: #fff;
+  --surface-panel-55: #fff;
+  --surface-panel-60: #fff;
+  --surface-panel-92: #fff;
+  --provenance-hint: #616167;
+  --glow-blue: none;
+  --glow-blue-soft: none;
+  --glow-purple: none;
+  --glow-cyan: none;
+  --success-glow: transparent;
+  --success-glow-soft: transparent;
+  --warning-glow: transparent;
+  --warning-glow-strong: transparent;
+  --danger-glow: transparent;
+  --danger-glow-soft: transparent;
+  --shadow-sm: 0 1px 2px #18181b08;
+  --shadow-md: 0 2px 8px #18181b10;
+  --shadow-lg: 0 8px 25px #18181b12;
+  --gradient-card-cosmic: #fff;
+  --gradient-hero-strip: #fff;
+  --card-neutral-bg: #fff;
+  --card-neutral-edge: #e4e4e7;
+  --card-buy-bg: #fff;
+  --card-buy-fg: #1b664b;
+  --card-buy-edge: #d5e8dd;
+  --card-buy-line: #d5e8dd;
+  --card-hold-bg: #fff;
+  --card-hold-fg: #81521b;
+  --card-hold-edge: #eadcc9;
+  --card-hold-line: #eadcc9;
+  --card-sell-bg: #fff;
+  --card-sell-fg: #a13a40;
+  --card-sell-edge: #ebd7d9;
+  --card-sell-line: #ebd7d9;
+  --font-body: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-display: var(--font-body);
+  --font-mono: ui-monospace, Consolas, monospace;
+}
+
+.workspace-report-supplements { scroll-margin-top: 82px; }
+.workspace-report-supplements .panel {
+  background: #fff;
+  border: 1px solid #e4e4e7;
+  border-radius: 12px;
+  margin: 0 0 16px;
+  padding: 18px 22px;
+}
+.workspace-report-supplements .panel[hidden] { display: none; }
+.workspace-report-supplements .panel h2 { margin: 0 0 10px; font-size: 18px; }
+.workspace-report-supplements .panel h3 { margin: 12px 0 6px; font-size: 15px; }
+.workspace-report-supplements summary { cursor: pointer; font-size: 15px; font-weight: 600; }
+.workspace-report-supplements summary + article { margin-top: 20px; }
+.workspace-report-supplements .table-scroll { overflow-x: auto; }
+.workspace-report-supplements .table-scroll table { border-collapse: collapse; width: 100%; }
+.workspace-report-supplements .table-scroll :is(th, td) { border-bottom: 1px solid #eeeef0; padding: 9px 10px; text-align: left; }
+.workspace-report-supplements .muted,
+.workspace-report-supplements .help { color: #616167; }
+.workspace-report-supplements a { color: #315976; }
+.report-export-notes { max-width: 920px; margin: 0 auto; padding: 0 24px 48px; }
+
+
+.workspace-a-share-governance h4 { font-size: 15px; margin: 20px 0 8px; }
+.workspace-a-share-governance h4:first-child { margin-top: 0; }
+.workspace-a-share-governance p { margin: 6px 0; }
+.governance-controller { font-weight: 650; }
+.governance-note { color: var(--text-muted); font-size: 13px; }
+.governance-table-wrap { overflow-x: auto; margin: 10px 0; }
+.governance-table-wrap table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.governance-table-wrap :is(th, td) { padding: 8px 10px; border-bottom: 1px solid var(--border-faint); }
+.governance-table-wrap :is(th, td):nth-child(2) { text-align: left; }
+.governance-table-wrap :is(th, td):nth-child(n+3) { text-align: right; white-space: nowrap; }
+.governance-events { list-style: none; padding: 0; margin: 6px 0; }
+.governance-events li { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 10px; padding: 7px 0; }
+.governance-events time, .governance-event-type { color: var(--text-muted); font-size: 12px; }
+.workspace-a-share-governance a { color: var(--accent-cyan); text-decoration: underline; text-underline-offset: 0.15em; }

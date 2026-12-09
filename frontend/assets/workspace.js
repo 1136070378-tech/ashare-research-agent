@@ -1,7 +1,7 @@
 import {
   activeStatus, api, authenticate, badge, byId, displayTime, element, labelRun, message,
   isAShareReport, modelId, reportUrl, runWarnings, stageReason, stages, warningList,
-} from "./shared.js";
+} from "./shared.js?v=2";
 
 const state = {
   settings: null, health: null, security: null, run: null, stageMap: new Map(), source: null,
@@ -261,44 +261,160 @@ byId("test-model").addEventListener("click", async () => {
   }
 });
 
-byId("ticker").addEventListener("input", () => {
+const tickerInput = byId("ticker");
+const suggestionList = byId("stock-suggestions");
+const searchFeedback = byId("stock-search-message");
+const stockCode = /^(?:(?:SH|SS|SZ|BJ)\.)?[0-9]{6}(?:\.(?:SH|SS|SZ|BJ))?$|^(?:SH|SS|SZ|BJ)[0-9]{6}$/i;
+let suggestions = [];
+let activeSuggestion = -1;
+let suggestionTimer;
+let searchRequest;
+let lookupRequest;
+
+function closeSuggestions() {
+  clearTimeout(suggestionTimer);
+  searchRequest?.abort();
+  searchRequest = null;
+  suggestions = [];
+  activeSuggestion = -1;
+  suggestionList.replaceChildren();
+  suggestionList.hidden = true;
+  tickerInput.setAttribute("aria-expanded", "false");
+  tickerInput.removeAttribute("aria-activedescendant");
+  message(searchFeedback, "");
+}
+
+function selectSuggestion(index) {
+  const stock = suggestions[index];
+  if (!stock) return;
+  tickerInput.value = stock.symbol;
+  closeSuggestions();
+  tickerInput.focus();
+  if (!byId("lookup").disabled) lookup();
+}
+
+function highlightSuggestion(index) {
+  activeSuggestion = index;
+  [...suggestionList.children].forEach((option, i) => {
+    option.setAttribute("aria-selected", String(i === index));
+  });
+  const option = suggestionList.children[index];
+  tickerInput.setAttribute("aria-activedescendant", option.id);
+  option.scrollIntoView({block: "nearest"});
+}
+
+function queueSuggestions(delay = 280) {
+  closeSuggestions();
+  const query = tickerInput.value.trim();
+  if (query.length < 2 && !/\p{Script=Han}/u.test(query)) return;
+
+  suggestionTimer = setTimeout(async () => {
+    const request = new AbortController();
+    searchRequest = request;
+    message(searchFeedback, "正在搜索 A 股…");
+    try {
+      const searchUrl = "/api/search/symbols?market=ashare&q=" + encodeURIComponent(query);
+      const result = await api(searchUrl, {signal: request.signal});
+      if (request.signal.aborted) return;
+      suggestions = result.results;
+      const options = suggestions.map((stock, index) => {
+        const option = element("li");
+        option.id = "stock-option-" + index;
+        option.setAttribute("role", "option");
+        option.setAttribute("aria-selected", "false");
+        option.append(element("span", stock.name), element("span", stock.symbol, "stock-code"));
+        option.addEventListener("click", () => selectSuggestion(index));
+        return option;
+      });
+      suggestionList.replaceChildren(...options);
+      suggestionList.hidden = !options.length;
+      tickerInput.setAttribute("aria-expanded", String(Boolean(options.length)));
+      message(searchFeedback, options.length || stockCode.test(query)
+        ? "" : "没有找到匹配的 A 股，请试试其他名称或代码。");
+    } catch {
+      if (!request.signal.aborted) message(searchFeedback, "暂时无法搜索股票，可输入代码直接验证。", "error");
+    } finally {
+      if (searchRequest === request) searchRequest = null;
+    }
+  }, delay);
+}
+
+suggestionList.addEventListener("mousedown", (event) => event.preventDefault());
+tickerInput.addEventListener("blur", closeSuggestions);
+tickerInput.addEventListener("compositionstart", closeSuggestions);
+tickerInput.addEventListener("compositionend", () => queueSuggestions());
+tickerInput.addEventListener("input", (event) => {
+  lookupRequest?.abort();
+  lookupRequest = null;
+  state.lookupBusy = false;
   state.security = null;
   state.rerun = null;
   message(byId("rerun-note"), "");
   message(byId("security"), "");
   updateControls();
+  if (!event.isComposing) queueSuggestions();
 });
-byId("ticker").addEventListener("keydown", (event) => {
+tickerInput.addEventListener("keydown", (event) => {
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === "Escape") {
+    if (!suggestionList.hidden) event.preventDefault();
+    closeSuggestions();
+    return;
+  }
+  if (suggestions.length && ["ArrowDown", "ArrowUp"].includes(event.key)) {
+    event.preventDefault();
+    let next = activeSuggestion + (event.key === "ArrowDown" ? 1 : -1);
+    if (activeSuggestion < 0 && event.key === "ArrowUp") next = suggestions.length - 1;
+    highlightSuggestion((next + suggestions.length) % suggestions.length);
+    return;
+  }
   if (event.key === "Enter" && !state.security) {
     event.preventDefault();
-    if (!byId("lookup").disabled) lookup();
+    if (activeSuggestion >= 0) selectSuggestion(activeSuggestion);
+    else if (!byId("lookup").disabled) lookup();
   }
 });
 
 async function lookup() {
-  const input = byId("ticker");
-  const ticker = input.value.trim();
+  const ticker = tickerInput.value.trim();
   if (!ticker) {
-    message(byId("security"), "请输入股票代码。", "error");
-    input.focus();
+    message(byId("security"), "请输入股票名称或代码。", "error");
+    tickerInput.focus();
     return;
   }
+  if (!stockCode.test(ticker)) {
+    tickerInput.focus();
+    if (suggestions.length === 1) selectSuggestion(0);
+    else if (suggestions.length) highlightSuggestion(0);
+    else queueSuggestions(0);
+    return;
+  }
+  closeSuggestions();
+  lookupRequest?.abort();
+  const request = new AbortController();
+  lookupRequest = request;
   state.security = null;
   state.lookupBusy = true;
   message(byId("security"), "正在查询东方财富…");
   updateControls();
   try {
-    const company = await api(`/api/local/security?ticker=${encodeURIComponent(ticker)}`);
-    if (input.value.trim() !== ticker) return;
+    const lookupUrl = "/api/local/security?ticker=" + encodeURIComponent(ticker);
+    const company = await api(lookupUrl, {signal: request.signal});
+    if (request.signal.aborted || tickerInput.value.trim() !== ticker) return;
     state.security = company;
-    input.value = company.ticker;
+    tickerInput.value = company.ticker;
     const exchange = {SSE: "上交所", SZSE: "深交所", BSE: "北交所"}[company.exchange];
-    message(byId("security"), `✓ ${company.company} · ${exchange || company.exchange}已核验`, "ok");
+    message(byId("security"), "✓ " + company.company + " · " + (exchange || company.exchange) + "已核验", "ok");
   } catch (error) {
-    if (input.value.trim() === ticker) message(byId("security"), error.message, "error");
+    if (!request.signal.aborted && tickerInput.value.trim() === ticker) {
+      message(byId("security"), error.message, "error");
+    }
   } finally {
-    state.lookupBusy = false;
-    updateControls();
+    if (lookupRequest === request) {
+      lookupRequest = null;
+      state.lookupBusy = false;
+      updateControls();
+    }
   }
 }
 
