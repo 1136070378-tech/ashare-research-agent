@@ -13,6 +13,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from finrobot.research_options import FocusedAnalysis, ModelSnapshot, ResearchRequirements
+
 from finrobot.engine.compute.operators.signal import Signal
 
 ArtifactType = Literal[
@@ -82,6 +84,7 @@ class ArtifactOutputs(BaseModel):
         ),
     )
     summary_text: str = ""
+    report_markdown: str | None = None
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -110,6 +113,9 @@ class ArtifactMeta(BaseModel):
             "governs NEW generation when unspecified — a separate concern.)"
         ),
     )
+    model_snapshot: ModelSnapshot | None = None
+    research_requirements: ResearchRequirements | None = None
+    focused_analysis: FocusedAnalysis | None = None
     tags: list[str] = Field(default_factory=list)
     parent_artifact_id: str | None = Field(
         default=None,

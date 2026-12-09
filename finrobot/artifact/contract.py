@@ -199,14 +199,16 @@ def _clause_c2_double_decimal(artifact: "Artifact") -> Finding | None:
 
 def _iter_narrative_strings(artifact: "Artifact") -> Iterator[str]:
     """Every analyst-facing string: structured (incl. the thesis prose), the
-    llm_narrative mirror (a dict — ⟦复核⟧ must be traversed, not str()'d), and
-    summary_text. NOT warnings — those carry the contract's own [CONTRACT/*]
+    llm_narrative mirror (a dict — ⟦复核⟧ must be traversed, not str()'d),
+    summary_text and the saved report. NOT warnings — those carry the contract's own [CONTRACT/*]
     evidence, scanning them would re-trip C2 on its own output."""
     outputs = artifact.outputs
     yield from _iter_strings(outputs.structured)
     yield from _iter_strings(outputs.llm_narrative)
     if outputs.summary_text:
         yield outputs.summary_text
+    if outputs.report_markdown:
+        yield outputs.report_markdown
 
 
 def _iter_strings(obj: Any) -> Iterator[str]:
@@ -530,12 +532,13 @@ def _withhold(artifact: "Artifact", violations: list[tuple[ContractClause, Findi
     per-share slots, and the nested fallback slots, so extract_target_price AND
     every direct consumer see None afterwards (the C7 invariant)."""
     structured = artifact.outputs.structured
-    ids = [clause.id for clause, _ in violations]
+    ids = [clause.id for clause, _ in violations if clause.surface]
 
     _scrub_headline_slots(structured)
 
     structured["valuation_withheld"] = True
-    structured["withheld_reason"] = "contract_" + "+".join(ids)
+    if ids:
+        structured["withheld_reason"] = "contract_" + "+".join(ids)
 
     # The point-target conclusion is the tagline (a ≤60-char headline call that
     # often quotes the number) — neutralise it since the target is withheld. The
@@ -547,7 +550,7 @@ def _withhold(artifact: "Artifact", violations: list[tuple[ContractClause, Findi
             narrative["tagline"] = None
 
     numeric_audit = structured.get("numeric_audit")
-    if isinstance(numeric_audit, dict):
+    if ids and isinstance(numeric_audit, dict):
         numeric_audit["artifact_status"] = "caveated"
 
     for clause, finding in violations:
@@ -556,7 +559,8 @@ def _withhold(artifact: "Artifact", violations: list[tuple[ContractClause, Findi
         # makes the report parser skip them, exactly like "/note" and "/withheld".
         tag = clause.id if clause.surface else f"{clause.id}/internal"
         _append_warning(artifact, f"[CONTRACT/{tag}] {finding.evidence}")
-    _append_warning(artifact, f"[CONTRACT/withheld] {_WITHHELD_NARRATIVE_STAMP}")
+    if ids:
+        _append_warning(artifact, f"[CONTRACT/withheld] {_WITHHELD_NARRATIVE_STAMP}")
 
 
 def _append_warning(artifact: "Artifact", warning: str) -> None:

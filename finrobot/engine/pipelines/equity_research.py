@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from datetime import datetime, timezone
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from typing import Any, Final, Literal
 
 import httpx
@@ -79,7 +80,7 @@ from finrobot.engine.compute.operators.xbrl_aligned_comps import (
     xbrl_concept_snapshot,
 )
 from finrobot.engine.analysis.news_classifier import classify_news
-from finrobot.engine.compute.coordinators.news import fetch_news
+from finrobot.engine.compute.coordinators.news import RawNewsItem, fetch_news, parse_raw_news
 from finrobot.engine.pipelines.base import (
     Pipeline,
     PipelineStep,
@@ -194,13 +195,27 @@ async def _execute_data_collection_with_sec(
     **_kwargs: object,
 ) -> StepOutput:
     """Collect standard financials plus SEC filing/XBRL context."""
-    financial_output = await execute_financial_data_step(
-        agent,
-        deps,
-        prompt,
-        structured_context,
-        ticker,
-    )
+    financial_step = execute_financial_data_step(agent, deps, prompt, structured_context, ticker)
+    if is_a_share(ticker):
+        financial_output, reference = await asyncio.gather(
+            financial_step,
+            deps.data_layer.fetch(DataType.A_SHARE_EPS_CONSENSUS, ticker),
+        )
+        estimates = reference.data.get("estimates") or []
+        structured_context["a_share_eps_consensus"] = {
+            "estimates": estimates,
+            "source_url": reference.data.get("source_url"),
+            "as_of": reference.data.get("as_of"),
+            "fetched_at": reference.timestamp.isoformat(),
+            "warnings": reference.warnings if estimates else [],
+        }
+        if estimates:
+            forward = structured_context.get("forward_financials")
+            if isinstance(forward, ForwardFinancials) and forward.confidence == "unavailable":
+                # The published EPS estimates are report references only.
+                structured_context["forward_financials"] = replace(forward, warnings=[])
+        return financial_output
+    financial_output = await financial_step
 
     tenk_task = _fetch_optional_sec(deps, ticker, DataType.FILINGS_10K)
     tenq_task = _fetch_optional_sec(deps, ticker, DataType.FILINGS_10Q, n=4)
@@ -213,24 +228,11 @@ async def _execute_data_collection_with_sec(
         xbrl_task,
     )
 
-    # A 股：SEC 表单体系不存在，改挂交易所/巨潮监管公告 —— 这是 A 股披露的
-    # 真正等价物（定期报告、业绩预告、重大事项）。同时把 sec_filings 标记为
-    # ``a_share`` 口径，让下游催化/摘要知道这里放的不是 10-K/8-K。
-    a_share = is_a_share(ticker)
-    if a_share:
-        structured_context["sec_filings"] = {
-            "10k": tenk,
-            "10q_history": [],
-            "8k_events": [],
-            "a_share_announcements": await _fetch_a_share_announcements(deps, ticker),
-            "caliber": "a_share",
-        }
-    else:
-        structured_context["sec_filings"] = {
-            "10k": tenk,
-            "10q_history": tenq.get("quarterly_filings", []),
-            "8k_events": eightk.get("events", []),
-        }
+    structured_context["sec_filings"] = {
+        "10k": tenk,
+        "10q_history": tenq.get("quarterly_filings", []),
+        "8k_events": eightk.get("events", []),
+    }
     structured_context["xbrl_facts_raw"] = xbrl
     structured_context["xbrl_facts_snapshot"] = xbrl_concept_snapshot(xbrl)
 
@@ -244,37 +246,6 @@ async def _execute_data_collection_with_sec(
                 financial_output.structured.warnings.append(warning)
 
     return financial_output
-
-
-async def _fetch_a_share_announcements(
-    deps: FinRobotDeps, ticker: str, *, limit: int = 10
-) -> list[dict[str, Any]]:
-    """A 股监管公告（交易所/巨潮）—— SEC filings 在 A 股口径下的等价物。
-
-    走东财 provider 的 ``fetch_filings``（独立方法而非 DataType.FILINGS：后者
-    在引擎里绑定 10-K/10-Q/8-K 语义与 EDGAR 解析，A 股公告结构不同，混进去会
-    污染下游解析）。任何失败返回空列表 —— 公告是补充上下文，绝不能因此让
-    data_collection 这个 critical step 失败。
-    """
-    from finrobot.engine.data.providers.eastmoney_provider import (
-        EastMoneyProvider,
-        parse_a_share,
-    )
-
-    info = parse_a_share(ticker)
-    if info is None:
-        return []
-    provider = next(
-        (p for p in deps.data_layer._providers if isinstance(p, EastMoneyProvider)),  # noqa: SLF001
-        None,
-    )
-    if provider is None:
-        return []
-    try:
-        return await provider.fetch_filings(info, limit=limit)
-    except (ProviderError, OSError, ValueError, KeyError, TypeError) as exc:
-        logger.warning("A 股公告获取失败 %s: %s", ticker, exc)
-        return []
 
 
 # 8-K item codes that are filing mechanics / recurring disclosures, not discrete
@@ -378,6 +349,65 @@ def _sec_8k_to_catalyst(event: dict[str, Any]) -> CatalystEvent:
     )
 
 
+async def _read_a_share_news_and_announcements(
+    deps: FinRobotDeps, ticker: str, structured_context: dict[str, object],
+) -> tuple[list[RawNewsItem], list[str]]:
+    news, filings = await asyncio.gather(
+        deps.data_layer.fetch(DataType.NEWS, ticker),
+        deps.data_layer.fetch(DataType.MARKET_ANNOUNCEMENTS, ticker),
+    )
+    news_available = not news.data.get("error")
+    filings_available = not filings.data.get("error")
+    if not news_available and not filings_available:
+        raise ProviderError("A-share news and exchange announcements are unavailable.")
+
+    warnings = []
+    if not news_available:
+        warnings.append("A-share news sources were unavailable; exchange announcements are shown if available.")
+    elif news.from_stale_cache:
+        warnings.extend(news.warnings)
+    if not filings_available:
+        warnings.append("A-share exchange announcements were unavailable; news is shown if available.")
+    elif filings.from_stale_cache:
+        warnings.extend(filings.warnings)
+
+    notices = filings.data.get("announcements", []) if filings_available else []
+    if filings_available:
+        structured_context["market_announcements"] = {"records": notices, "provider": filings.provider}
+    notice_items = []
+    for notice in notices:
+        notice_date = notice.get("notice_date")
+        try:
+            published = datetime.fromisoformat(f"{notice_date}T00:00:00+08:00")
+        except ValueError:
+            published = None
+        notice_items.append(RawNewsItem(
+            title=notice["title"], source="A-share exchange disclosure (EastMoney)",
+            published=published, url=notice["link"],
+        ))
+
+    # Classify only dated, recent records. Prefer the issuer disclosure when a
+    # news provider returned the same link.
+    now = datetime.now(timezone.utc)
+    earliest = now - timedelta(days=30)
+    recent: dict[str, RawNewsItem] = {}
+    records = []
+    headlines = parse_raw_news(news) if news_available else []
+    for items, is_headline in ((notice_items, False), (headlines, True)):
+        for item in items:
+            key = item.url or item.title
+            if item.published is None or not earliest <= item.published <= now or key in recent:
+                continue
+            recent[key] = item
+            if is_headline:
+                records.append(item.model_dump(mode="json"))
+    structured_context["a_share_news"] = {
+        "records": records,
+        "items_available": len(recent),
+    }
+    return list(recent.values()), warnings
+
+
 async def _execute_catalyst_analysis(
     agent: Agent[Any, Any],
     deps: FinRobotDeps,
@@ -397,13 +427,24 @@ async def _execute_catalyst_analysis(
     # Fetch and classify news. Pass the ticker so importance is scored for
     # relevance to THIS company — a ticker-blind classifier rated "Musk net worth
     # could top $1T" and "Nasdaq bounces" as top Tesla catalysts (2026-06-09).
-    raw_news = await fetch_news(deps.data_layer, ticker)
-    news_items = await classify_news(raw_news, deps, ticker=ticker)
+    a_share = is_a_share(ticker)
+    warnings = []
+    if a_share:
+        raw_news, warnings = await _read_a_share_news_and_announcements(deps, ticker, structured_context)
+        financials = structured_context.get("data_collection")
+        company_name = getattr(financials, "company_name", None)
+        news_items = await classify_news(raw_news, deps, ticker=ticker, company_name=company_name)
+    else:
+        raw_news = await fetch_news(deps.data_layer, ticker)
+        news_items = await classify_news(raw_news, deps, ticker=ticker)
 
     # Drop stale news (> 30 days old) before catalyst extraction
     fresh_news, stale_count = filter_fresh_news(news_items, max_age_days=30)
     if stale_count > 0:
         logger.debug("Dropped %d stale news items (>30 days) for %s", stale_count, ticker)
+    incomplete = a_share and len(news_items) < len(raw_news)
+    if incomplete:
+        warnings.append("The model did not classify all available A-share news and announcements.")
 
     # Extract catalysts from high-importance news
     catalysts = extract_catalysts_from_news(fresh_news)
@@ -431,12 +472,13 @@ async def _execute_catalyst_analysis(
 
     # Fetch retail sentiment (optional — Adanos provider may not be registered)
     sentiment_snapshot: dict[str, Any] | None = None
-    try:
-        sentiment_result = await deps.data_layer.fetch(DataType.SENTIMENT, ticker)
-        if sentiment_result.data and not sentiment_result.data.get("error"):
-            sentiment_snapshot = sentiment_result.data
-    except (ProviderError, ValueError, KeyError):
-        logger.debug("Retail sentiment not available for %s", ticker)
+    if not a_share:
+        try:
+            sentiment_result = await deps.data_layer.fetch(DataType.SENTIMENT, ticker)
+            if sentiment_result.data and not sentiment_result.data.get("error"):
+                sentiment_snapshot = sentiment_result.data
+        except (ProviderError, ValueError, KeyError):
+            logger.debug("Retail sentiment not available for %s", ticker)
 
     # Build CatalystAnalysis
     net = summary["net_sentiment"]
@@ -453,6 +495,8 @@ async def _execute_catalyst_analysis(
         events=catalysts,
         overall_sentiment=overall,
         key_catalysts=[e.headline for e in top_pos[:3]],
+        market_sources_checked=a_share,
+        items_reviewed=len(fresh_news) if a_share else None,
         net_sentiment=net,
         category_breakdown=summary["category_breakdown"],
         top_positive=summary["top_positive"],
@@ -466,6 +510,19 @@ async def _execute_catalyst_analysis(
         f"Net sentiment: {net:+.2f} ({overall}). "
         f"Categories: {cat_labels or 'none'}."
     )
+    if a_share and not catalysts:
+        if incomplete:
+            narrative = (
+                f"Classified {len(fresh_news)} of {len(raw_news)} recent news and announcements. "
+                "None of the classified items met the materiality threshold. Coverage is incomplete."
+            )
+        elif fresh_news:
+            narrative = (
+                f"Reviewed {len(fresh_news)} dated news and announcements from the last 30 days. "
+                "None met the materiality threshold for a catalyst."
+            )
+        else:
+            narrative = "Available sources did not return dated news or announcements from the last 30 days."
     if top_pos:
         narrative += f" Top catalyst: {top_pos[0].headline}."
 
@@ -480,7 +537,7 @@ async def _execute_catalyst_analysis(
     if sentiment_snapshot:
         structured_context["retail_sentiment"] = sentiment_snapshot
 
-    return StepOutput(text=narrative, structured=analysis)
+    return StepOutput(text=narrative, structured=analysis, warnings=warnings)
 
 
 async def _execute_ownership_governance_analysis(
@@ -491,6 +548,12 @@ async def _execute_ownership_governance_analysis(
     ticker: str,
     **_kwargs: object,
 ) -> StepOutput:
+    if is_a_share(ticker):
+        return StepOutput(text=(
+            "The SEC-specific ownership and governance module does not apply to this A-share listing. "
+            "See the A-share exchange disclosures for announcements. Structured A-share ownership data "
+            "was not collected."
+        ))
     insider_task = _fetch_optional_sec(deps, ticker, DataType.INSIDER_TRADES, days=90)
     holdings_task = _fetch_optional_sec(deps, ticker, DataType.INSTITUTIONAL_HOLDINGS)
     proxy_task = _fetch_optional_sec(deps, ticker, DataType.PROXY_STATEMENT)
@@ -968,7 +1031,7 @@ async def _execute_financial_modeling(
     # method-corroboration span gate (METHOD_CORROBORATION_SPAN_K) against the
     # DCF floor. The synthesis withholds its POINT target (valuation_withheld)
     # while the directional verdict still ships.
-    if current_price > 0:
+    if current_price > 0 and not is_a_share(ticker):
         nature = classify_market_implied_nature(
             dcf_inputs, current_price, horizon_years=dcf_result.projection_years
         )

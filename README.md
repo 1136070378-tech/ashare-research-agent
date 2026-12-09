@@ -1,141 +1,87 @@
-# A 股 AI 研报平台（中文版）
+# A 股 AI 研报平台
 
-> **这是 FinRobot 的修改衍生版，不是 FinRobot 官方产品**，与 AI4Finance Foundation 无隶属或背书关系。
-> 上游项目：<https://github.com/AI4Finance-Foundation/FinRobot>（Apache 2.0，许可证与 NOTICE 已完整保留）。
-> 详见 [NOTICE](NOTICE) 中的修改清单。
+本项目基于 [AI4Finance Foundation 的 FinRobot](https://github.com/AI4Finance-Foundation/FinRobot) 修改，使用 FinRobot 的分析流水线、财务模型、校验和报告存储，并接入东方财富 A 股数据。它是独立的衍生项目，与 FinRobot 官方及 AI4Finance Foundation 无隶属或背书关系。
 
-单端口 HTTP 服务：中文界面 + 研报引擎 + A 股数据源（东方财富，腾讯行情备源），
-可本机运行，也可发布为在线链接。
+## 双击启动
 
-## 相对上游改了什么
+请先准备好 Python 3.11 或以上的 3.x 版本和项目运行环境。启动器检查 [requirements.txt](requirements.txt) 中的必要依赖及版本，使用现有环境，不创建虚拟环境，也不下载安装或升级任何包。依赖或解释器加载失败时，启动窗口会显示原因。
 
-| 改动 | 说明 |
+| 系统 | 双击文件 | 浏览器 |
+|---|---|---|
+| Windows 10 / 11 | `start-windows.bat` | 默认浏览器，界面面向 Chrome 和 Edge |
+| macOS | `start-mac.command` | 默认浏览器，界面面向 Safari 和 Chrome |
+
+启动器依次查找项目目录的 `.venv`、`venv` 和已激活的虚拟环境。Windows 随后查找已安装的 `py.exe` 或 `python.exe`，macOS 查找 `python3`。选中的环境有问题时会停下来报告，不会切换解释器。推荐把已配置的环境放在项目的 `.venv` 下。Windows 解释器通常位于 `.venv\Scripts\python.exe`，macOS 位于 `.venv/bin/python`。
+
+网页服务通过健康检查后，浏览器会打开工作台。此时可以配置 API，即使数据引擎还在启动或没有填写密钥。服务仅在 `127.0.0.1` 监听，默认从 8000 起尝试最多 21 个端口。重复双击会验证项目和实例身份，再打开已有工作台。浏览器会自动建立本机认证会话。
+
+### 关闭方式
+
+| 操作 | 对服务和任务的影响 |
 |---|---|
-| A 股数据源 | 新增引擎原生 `EastMoneyProvider`，注册在 provider 链首位；非 A 股自动回落 yfinance |
-| 界面语言 | 全量中文化（zh-CN） |
-| 计价币种 | 股价、估值、图表、说明统一为人民币 `¥ / CNY` |
-| 研报模块 | 新增「新闻催化剂」与「监管公告」两章 |
-| 部署形态 | 新增单端口 Web 入口 `main.py`（访问口令 + 静态前端托管）与 `run-local.sh` |
+| 关闭网页 | 服务和任务继续运行。重新打开页面或再次双击可以查看当前任务。 |
+| 点击「停止服务」 | 启动器管理的实例会优雅退出。有任务时需要先确认取消。 |
+| 在启动窗口按 Ctrl+C | 结束当前服务。正在执行的任务可能中断。 |
+| 直接关闭启动窗口 | 操作系统可能立即结束进程。下次启动时，任务库会将异常中断的任务标记为失败。 |
 
-## 快速开始（本机）
+工作台只控制由双击入口或同一启动器启动的实例。开发或部署命令启动的服务有自己的关闭方式。使用同一数据目录时，应只运行一个服务进程。
 
-```bash
-# 1. 依赖（国内网络强烈建议用镜像，官方源极慢）
-python3 -m venv .venv && source .venv/bin/activate
-pip install --index-url https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt
+## 日常操作
 
-# 2. 密钥（二选一）
-export FINROBOT_DEEPSEEK_KEY='sk-...'      # 方式一：环境变量
-# 方式二：已有本机 FinRobot 配置时，run-local.sh 会自动读 ~/.finrobot/.secrets
+1. 在右上角「模型设置」选择 DeepSeek、OpenAI、Anthropic 或已有的兼容服务商，输入 API key 并保存。模型 ID 可以选用预设或手动输入。官方 DeepSeek 的预设为 `deepseek-flash` 和 `deepseek-v4-pro`。高级设置支持添加自有 OpenAI 兼容端点。测试连接使用已保存的配置，发送一次最小模型请求，可能产生少量费用。
+2. 输入 A 股代码后点击「验证股票」。支持 `600519`、`600519.SH`、`600519.SS`、`SH600519` 和 `000001.SZ` 等写法。公司名称和交易所来自东方财富证券快照。可从研究历史重用股票和报告设置。
+3. 在「报告选项」调整语言、深度和研究重点，按需展开「添加研究问题」。例如「重点解释现金流与利润是否匹配，并说明估值对增长假设的敏感性」。深度作用于报告叙述。研究重点和问题会使用已取得的结构化数据单独分析，保留标准报告中的来源、数据口径和缺失说明，沿用现有估值公式、评级和章节结构。
+4. 点击「开始分析」。任务按真实阶段显示用时和状态，可取消。运行期间会锁定服务端模型配置并限制新的主分析任务。完成但存在缺失或校验降级时，进度和报告会说明具体原因。诊断区可复制任务 ID、阶段和状态等脱敏信息。
+5. 从任务或历史打开报告。可按股票代码筛选，重用已有设置会创建新任务和新报告。旧模型缺少记录时显示「未记录」。工作台报告展示保存下来的报告正文与「本次关注问题」，原报告详情和现有导出功能可从报告页进入。查看历史正文不需要有效 API key。
+6. 在「研究历史」打开对应条目的「更多」，点击「删除」并确认。已结束的任务可连同进度、专属报告和已登记在项目导出目录下的文件一起删除。单独保存的报告和 `demo_output` 旧导出也可以删除。其他任务共用的报告保留，浏览器下载目录中的副本由用户管理。
 
-# 3. 启动
-bash run-local.sh        # 默认 http://127.0.0.1:8000
-```
+密钥沿用 FinRobot 的 SecretStore。可用时使用系统凭据存储。源代码运行的 macOS 版本默认使用账户权限保护的本机文件。其他平台没有可用的凭据存储时也会回落到文件，界面会提示实际方式。密钥保存后在界面显示「已配置」，不会回传密钥。旧历史和重新分析所用的快照只记录服务商、模型及研究设置，重新分析时使用当前保存在 SecretStore 的密钥。
 
-启动时终端会打印本次的访问口令（未显式设置 `FINROBOT_ACCESS_CODE` 时随机生成，
-每次启动都不同）。接口调用需带上它：
+## 数据与报告
 
-```bash
-curl -H "X-Access-Code: <终端打印的口令>" http://127.0.0.1:8000/api/...
-```
+- A 股价格、财务、公告与估值金额以人民币为主，行情有腾讯前复权日线备源。报告展示保存时的币种和估值口径。旧报告可能包含原流程换算的美元金额。
+- A 股工作台报告列出取到的近期新闻、交易所公告、筛出的催化事件和通过校验的可比公司。资讯只完成部分分类时，报告会列出已获取和已分类数量。若同行财务未通过完整校验，报告仍可展示东方财富的候选同行报价。机构 EPS 一致预期采用同花顺 F10 公布的人民币年度数据，显示机构数和统计日期，作为研报参考。工作台展示保存的完整正文，历史记录仅存摘要时显示摘要。旧报告需重新分析才能使用新取数流程。
+- 经营现金流与利润比较依赖同财年数据。增长敏感性仅使用标准报告已有的对应情景，缺少证据时显示无法判断。定制段落引用的数值来自报告快照，文字解释由模型生成。
+- 默认的 FinRobot 数据目录为 `~/.finrobot`。已有 `runs.db` 保存任务、状态、阶段与研报关联，`artifacts.db` 保存报告快照。设置和密钥仍由原存储机制维护。删除任务时，已登记在 FinRobot 数据目录下的 `exports/` 文件可随任务清理。
+- 项目内有 `demo_output/artifact.json` 时，工作台验证其结构，数据库未收录同一 ID 时提供旧报告入口。历史中的「删除」可清理这份旧导出及其匹配的配套文件。工作台不会执行导出中的 HTML 内容。
 
-要求 Python ≥ 3.11（实测 3.13.12）。
+## 排查
 
-## 与本机版的区别
+| 现象 | 检查方法 |
+|---|---|
+| Python 或依赖检查失败 | 看窗口列出的解释器、依赖名和已安装版本，在选中的环境中自行修复。依赖安装由使用者管理。 |
+| macOS 双击提示没有权限 | 查看 `start-mac.command` 是否保留可执行权限，以及系统是否允许 Terminal 打开该文件。开发者可查看文件模式，必要时恢复该脚本的执行位。 |
+| 找不到端口或浏览器未打开 | 查看启动窗口的端口或权限提示。确认本机允许监听 loopback 并已设置默认浏览器。若存在其他服务，启动器会顺延端口，不会结束占用端口的进程。 |
+| 数据引擎未就绪或证券验证失败 | 等待数据引擎初始化。区分代码格式错误、估值快照未找到证券和东方财富连接失败。检查网络后可重新验证。新股或覆盖不足的证券可能暂缺估值快照。 |
+| 模型测试失败 | 确认保存的服务商、模型 ID、Key、余额和网络。连通性测试通过后，长任务仍可能遇到服务商限流或余额不足。 |
+| 报告带缺失或降级 | 查看任务、报告中的具体说明和来源。历史中缺少的字段会按实际缺失展示。 |
 
-| | 本机版 | 在线版 |
-|---|---|---|
-| 前端 | Vite dev server（5173） | 构建产物 `static/`，由本进程托管 |
-| A 股数据 | Vite 中间件拦截浏览器请求 | 引擎原生 `EastMoneyProvider` |
-| 后端 | 打包 sidecar 二进制 | 源码 `finrobot/` + uvicorn |
-| 密钥 | `~/.finrobot/.secrets` | 环境变量注入 → 同一文件格式 |
-| 访问控制 | 本机 loopback | **访问口令**（必须） |
+## 开发与手动运行
 
-## 为什么必须设访问口令
+`bash run-local.sh` 或从所选环境执行 `python -m frontend.launcher`，会启动同一个本地工作台。已配置环境可通过 `PORT` 选择起始端口。开发或部署可通过 `FINROBOT_HOME` 设置独立的数据目录。Windows 如需使用系统凭据存储，对应的 `keyring` 已列入项目元数据，其运行时也支持原有文件回退。
 
-DeepSeek 额度是计费的。链接一旦外泄，任何人都能无限触发研报生成（每份约 2–3 分钟、
-消耗大量 token）。**未设置 `FINROBOT_ACCESS_CODE` 时服务会拒绝所有 AI 请求**（fail-closed），
-只有 `/health` 和静态资源可访问。
+本地双击入口仍限制一次运行一份主报告。FinRobot 原有服务支持通过 API 并发提交，单实例最多同时执行四个流水线，双击入口继续使用单任务限制。
 
-## 环境变量
+部署版仍可使用 `python main.py`。该入口保留原网页和访问口令机制，默认监听 `0.0.0.0`。部署时设置 `FINROBOT_ACCESS_CODE` 和 `FINROBOT_PUBLIC_HOST`，需要注入 DeepSeek 密钥时可使用原有 `FINROBOT_DEEPSEEK_KEY`。给 API 请求传 `X-Access-Code` 请求头。这个入口独立管理进程，工作台停止按钮不适用。
 
-| 变量 | 必需 | 说明 |
-|---|---|---|
-| `PORT` | 平台注入 | 监听端口 |
-| `FINROBOT_ACCESS_CODE` | **是** | 访问口令。请求需带 `X-Access-Code` 头或 `?code=` 参数 |
-| `FINROBOT_DEEPSEEK_KEY` | **是** | DeepSeek API key，启动时写入 `~/.finrobot/.secrets`（0600），不落 `settings.json` |
-| `FINROBOT_PUBLIC_HOST` | 建议 | 部署域名，用于 TrustedHost 白名单。不设则放行全部 Host |
+| 路径 | 作用 |
+|---|---|
+| `start-windows.bat`、`start-mac.command` | 两个双击入口 |
+| `frontend/` | 平台脚本、共用启动器、同源页面、认证与历史适配、原生网页资源 |
+| `main.py`、`finrobot/server.py` | 现有 FastAPI 服务与生命周期 |
+| `finrobot/routes/`、`finrobot/engine/` | 原任务、数据、设置、计算与报告校验 |
+| `static/` | 原报告详情页及网页构建产物 |
+| `demo_output/` | 可选的旧报告导出 |
 
-## 启动（部署环境）
+## 当前验证和限制
 
-```bash
-FINROBOT_ACCESS_CODE='你的口令' \
-FINROBOT_DEEPSEEK_KEY='sk-...' \
-FINROBOT_PUBLIC_HOST='your-app.example.com' \
-python main.py
-```
-
-## A 股 provider
-
-`finrobot/engine/data/providers/eastmoney_provider.py`，注册在 provider 链**首位**：
-
-- A 股代码 → 东财取数；非 A 股 → 抛 `ProviderError`，DataLayer 自动落到 yfinance
-- **无需 API key**，全部为公开接口
-- 亏损公司 `pe_ratio` 置 `None`（PE 在净利润为负时无经济含义），不取绝对值、不编造
-
-支持的 `DataType`：`PRICE` / `QUOTE` / `PRICE_RANGE` / `FINANCIALS` / `NEWS` / `PROFILE` /
-`PEER_CANDIDATES` / `FORWARD_ESTIMATES` / `DIVIDENDS`，另有 `fetch_filings()` 取监管公告。
-
-### 实测踩过的坑（代码注释里也有）
-
-1. **同业筛选必须同时按 `BOARD_NAME` 和 `TRADE_DATE` 过滤**。该表每只股票保留历史估值序列，
-   只按行业过滤时 200 行会被一只票的历史行占满（实测唯一股票数 = 1）；加上交易日过滤后
-   同一行业返回 26 只唯一股票。
-2. **不能拉全市场估值快照**。`pageSize=500` 就 30s 超时，必须服务端过滤。
-3. **公告类型在 `columns[0].column_name`**（嵌套数组），顶层 `column_name` 为 `None`。
-4. **ticker 写法要归一**。`600519` / `600519.SH` / `600519.SS` / `SH600519` 都接受；
-   `ticker_variants()` 返回全部变体供缓存一次写全，避免「预热写 `000505`、研报读
-   `000505.SZ`」命中过期数据。
-5. **东财行情接口会对部分 IP 直接断连**（`RemoteProtocolError`，无响应体，重试无效）。
-   已加腾讯 `web.ifzq.gtimg.cn` 前复权日线作为备源，口径一致。
-   腾讯 `param` 必须写成 `symbol,day,,,limit,qfq`——起止日期要么都给要么都不给，
-   只给起始日会返回 `{"code":1,"msg":"bad params"}`。
-6. **公司名要从估值表取**。`RPT_F10_CORP_BASICINFO` 对多数 A 股已不返回数据，
-   改读 `RPT_VALUEANALYSIS_DET.SECURITY_NAME_ABBR`。
-7. **行情页的市值/公司名依赖财务缓存**。引擎的 `/price` 路由从 financials cache 补这两项，
-   所以要先请求一次 `/financials`，否则首次打开行情页这两项为空（引擎既有设计，非缺陷）。
-
-## 数据口径
-
-- provider 返回**人民币原值**，`reporting_currency` / `quote_currency` 如实填 `CNY`。
-  USD 折算由引擎既有 `normalize_financials_to_usd()` 负责。
-- 前瞻盈利预测：东财一致预期需付费接口，**不提供**，如实返回空 + warning，
-  绝不用 TTM 冒充 forward。
-
-## 目录
-
-```
-main.py                     启动入口（口令中间件 / TrustedHost / 静态托管）
-run-local.sh                本机一键启动（自动读本机已有密钥）
-requirements.txt            依赖
-static/                     前端构建产物（vite build，VITE_API_BASE="" 同源）
-finrobot/                   引擎源码
-  engine/data/providers/eastmoney_provider.py   ← A 股 provider
-  engine/data/factory.py                         ← provider 链注册
-```
-
-## 安全
-
-- **密钥绝不入库**。`.gitignore` 已排除 `.secrets` / `.env` / `*.key` 等；
-  密钥只存在于本机 `~/.finrobot/.secrets`（0600）或环境变量。
-- 部署时请务必设置 `FINROBOT_ACCESS_CODE`，否则服务 fail-closed 拒绝所有 AI 请求。
-
-## 免责声明
-
-本项目生成的研报含 AI 生成内容，**不构成投资建议**。A 股数据来自公开接口，
-不保证准确性、完整性或时效性。投资决策请咨询持牌专业人士。
+- macOS 的 Python 3.13.9 项目环境通过检查。启动脚本实际运行过原工作区的中文路径，也在包含中文、空格和括号的 `A 股研究 (本机验证)` 路径下运行。验证了目录内虚拟环境缺失和 Python 缺依赖的错误提示。
+- 用同一个 FastAPI 应用和临时 SQLite 检查了认证、无密钥页面、配置重启读取、任务限制、取消、进度事件重连、报告及历史、旧任务迁移和旧导出入口。模型响应使用模拟传输，定制步骤读取了已有报告的结构化快照。端口顺延和实例校验采用模拟响应验证。
+- Windows 批处理检查了 CRLF、UTF-8 和解释器路径分支。执行环境限制本机端口监听及外部连接，Windows 真机、macOS 浏览器自动唤起、真实行情和使用有效 API key 的完整研报尚未端到端验证。
+- 报告追问、多股对比、批量研究和自由章节模板尚未加入工作台。
 
 ## 许可证
 
-Apache License 2.0（与上游一致）。保留上游 `LICENSE` 与 `NOTICE`，
-衍生修改说明见 [NOTICE](NOTICE)。
+Apache License 2.0。上游归属和衍生修改说明见 [NOTICE](NOTICE)，许可证见 [LICENSE](LICENSE)。
+
+分析结果仅供参考，不构成投资建议。

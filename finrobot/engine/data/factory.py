@@ -40,6 +40,7 @@ def build_provider_chain(settings: Any) -> list[Any]:
         _is_valid_identity,
     )
     from finrobot.engine.data.providers.news_aggregator import NewsAggregatorProvider
+    from finrobot.engine.data.providers.ths_consensus import ThsConsensusProvider
     from finrobot.engine.data.providers.yfinance_provider import YFinanceProvider
 
     providers: list[Any] = []
@@ -98,6 +99,7 @@ def build_provider_chain(settings: Any) -> list[Any]:
     # Yahoo — BUG-072 — so it now reads the same headlines via yfinance.)
     av_key = getattr(settings, "alpha_vantage_api_key", "")
     providers.append(NewsAggregatorProvider(alpha_vantage_api_key=av_key))
+    providers.append(ThsConsensusProvider())
 
     return providers
 

@@ -69,7 +69,10 @@ def canonical_key(data_type: str | DataType, provider: str | None = None) -> str
     state still hits its own slot and never thrashes. ``None`` → the bare,
     unqualified slot (back-compat for callers that don't track provider).
     """
-    base = f"{_normalize_data_type(data_type)}:canonical:v{CANONICAL_CONTRACT_VERSION}"
+    data_type = _normalize_data_type(data_type)
+    base = f"{data_type}:canonical:v{CANONICAL_CONTRACT_VERSION}"
+    if data_type == DataType.FINANCIALS.value and provider == "eastmoney":
+        return f"{base}:provider=eastmoney:equity-bridge=v2"
     return f"{base}:provider={provider}" if provider else base
 
 
@@ -123,10 +126,11 @@ def canonical_key(data_type: str | DataType, provider: str | None = None) -> str
 _RAW_SLOT_VERSION: dict[str, int] = {
     DataType.PRICE.value: 3,
     DataType.PROXY_STATEMENT.value: 2,
-    DataType.PEER_CANDIDATES.value: 3,
+    DataType.PEER_CANDIDATES.value: 4,  # standardize the EastMoney field names and candidate lists
+    DataType.NEWS.value: 2,  # discard cached EastMoney errors returned as empty lists
     DataType.SENTIMENT.value: 2,
     DataType.FORWARD_ESTIMATES.value: 2,
-    DataType.FINANCIALS.value: 4,
+    DataType.FINANCIALS.value: 5,  # EastMoney balance-sheet preferred stock and minority equity
 }
 
 
@@ -146,6 +150,7 @@ _TTL_SECONDS: dict[str, int] = {
     DataType.PRICE: 900,  # 15 minutes
     DataType.QUOTE: 60,  # 1 minute — aligns with the QuoteCache batch TTL
     DataType.NEWS: 1800,  # 30 minutes
+    DataType.MARKET_ANNOUNCEMENTS: 1800,
     # Catalysts derive from NEWS via an LLM classify pass — align the TTL with
     # NEWS (30 min) so the calendar refreshes on the same cadence as its source.
     DataType.CATALYST: 1800,  # 30 minutes
@@ -187,6 +192,7 @@ _TTL_SECONDS: dict[str, int] = {
     # Analyst consensus estimates revise over days/weeks, not intraday — 24h
     # matches FINANCIALS and keeps the forward-multiple fetch cheap.
     DataType.FORWARD_ESTIMATES: 86400,
+    DataType.A_SHARE_EPS_CONSENSUS: 86400,
     # Candidate quotes move intraday and P/E gates depend on them. Profiles are
     # slower-moving, but the mixed payload should refresh on the quote cadence.
     DataType.PEER_CANDIDATES: 3600,

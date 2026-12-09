@@ -332,8 +332,7 @@ def aggregate_valuation(
         )
     elif forward_eps is None:
         warnings.append(
-            "comps_pe: forward EPS unavailable (no FMP analyst-estimates data / FMP key not configured) — "
-            "degrading to trailing EPS"
+            "comps_pe: forward EPS unavailable and trailing P/E did not yield a usable valuation — method withheld"
         )
     else:
         # peer_comps present, method still returned None — diagnose why

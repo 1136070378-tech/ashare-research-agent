@@ -153,7 +153,9 @@ class FileSecretStore(SecretStore):
     """
 
     def __init__(self, path: str | Path | None = None) -> None:
-        self._path = Path(path or Path.home() / ".finrobot" / ".secrets")
+        from finrobot.paths import FINROBOT_HOME
+
+        self._path = Path(path or FINROBOT_HOME / ".secrets")
         self._lock = asyncio.Lock()
 
     async def get(self, key: str) -> str | None:

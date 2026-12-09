@@ -13,6 +13,7 @@ import aiosqlite
 from pydantic import BaseModel, Field
 
 from finrobot.events import RunEvent
+from finrobot.research_options import ModelSnapshot, ResearchRequirements
 from finrobot.paths import configure_connection
 
 logger = logging.getLogger(__name__)
@@ -49,7 +50,8 @@ CREATE TABLE IF NOT EXISTS runs (
     result_json   TEXT,
     error         TEXT,
     language      TEXT,
-    source_artifact_id TEXT
+    source_artifact_id TEXT,
+    request_json TEXT
 )
 """
 
@@ -60,6 +62,7 @@ CREATE TABLE IF NOT EXISTS runs (
 _RUN_COLUMN_MIGRATIONS = (
     ("language", "ALTER TABLE runs ADD COLUMN language TEXT"),
     ("source_artifact_id", "ALTER TABLE runs ADD COLUMN source_artifact_id TEXT"),
+    ("request_json", "ALTER TABLE runs ADD COLUMN request_json TEXT"),
 )
 
 _CREATE_RUN_EVENTS = """
@@ -88,6 +91,14 @@ CREATE TABLE IF NOT EXISTS run_artifacts (
 )
 """
 
+_DELETE_RUN_CHILDREN = """
+CREATE TRIGGER IF NOT EXISTS delete_run_children AFTER DELETE ON runs
+BEGIN
+    DELETE FROM run_events WHERE run_id = OLD.run_id;
+    DELETE FROM run_artifacts WHERE run_id = OLD.run_id;
+END
+"""
+
 _CREATE_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_runs_ticker ON runs(ticker)",
     "CREATE INDEX IF NOT EXISTS idx_runs_created ON runs(created_at DESC)",
@@ -99,11 +110,13 @@ _CREATE_INDEXES = [
 # with this tuple so positional decoding matches the row layout.
 _RUN_SELECT_COLUMNS = (
     "run_id, pipeline_type, ticker, status, created_at, completed_at, "
-    "duration_s, result_text, result_json, error, language, source_artifact_id"
+    "duration_s, result_text, result_json, error, language, source_artifact_id, request_json"
 )
 
 
 class RunRecord(BaseModel):
+    model_snapshot: ModelSnapshot | None = None
+    research_requirements: ResearchRequirements | None = None
     run_id: str
     pipeline_type: str
     ticker: str
@@ -175,6 +188,7 @@ class RunStore:
                     await _migrate_runs_status_check(conn)
                     await conn.execute(_CREATE_RUN_EVENTS)
                     await conn.execute(_CREATE_ARTIFACTS)
+                    await conn.execute(_DELETE_RUN_CHILDREN)
                     # Indexes AFTER the CHECK rebuild — DROP TABLE inside the
                     # rebuild drops the runs indexes with it; IF NOT EXISTS
                     # recreates them here.
@@ -193,18 +207,24 @@ class RunStore:
         ticker: str,
         language: str | None = None,
         source_artifact_id: str | None = None,
+        model_snapshot: ModelSnapshot | None = None,
+        research_requirements: ResearchRequirements | None = None,
     ) -> RunRecord:
         try:
             run_id = f"run_{uuid.uuid4().hex[:12]}"
             created_at = _now()
             conn = await self._ensure_connection()
+            request_json = json.dumps({
+                "model_snapshot": model_snapshot.model_dump() if model_snapshot else None,
+                "research_requirements": research_requirements.model_dump() if research_requirements else None,
+            }) if model_snapshot or research_requirements else None
             await conn.execute(
                 """
                 INSERT INTO runs
-                    (run_id, pipeline_type, ticker, status, created_at, language, source_artifact_id)
-                VALUES (?, ?, ?, 'created', ?, ?, ?)
+                    (run_id, pipeline_type, ticker, status, created_at, language, source_artifact_id, request_json)
+                VALUES (?, ?, ?, 'created', ?, ?, ?, ?)
                 """,
-                (run_id, pipeline_type, ticker.upper(), created_at, language, source_artifact_id),
+                (run_id, pipeline_type, ticker.upper(), created_at, language, source_artifact_id, request_json),
             )
             await conn.commit()
             return RunRecord(
@@ -215,6 +235,8 @@ class RunStore:
                 created_at=created_at,
                 language=language,
                 source_artifact_id=source_artifact_id,
+                model_snapshot=model_snapshot,
+                research_requirements=research_requirements,
             )
         except aiosqlite.OperationalError:
             logger.exception("Failed to create run for %s/%s", pipeline_type, ticker)
@@ -348,7 +370,8 @@ class RunStore:
         return count
 
     async def list_runs(
-        self, limit: int = 50, statuses: Sequence[str] | None = None
+        self, limit: int = 50, statuses: Sequence[str] | None = None,
+        tickers: Sequence[str] | None = None, offset: int = 0,
     ) -> list[RunRecord]:
         """Recent runs, newest first; ``statuses`` narrows to that status set.
 
@@ -360,18 +383,47 @@ class RunStore:
         pushed off the page by newer terminal rows.
         """
         conn = await self._ensure_connection()
-        where = ""
-        params: tuple[Any, ...] = ()
-        if statuses:
-            placeholders = ",".join("?" * len(statuses))
-            where = f" WHERE status IN ({placeholders})"
-            params = tuple(statuses)
+        filters: list[str] = []
+        params: list[str] = []
+        for column, values in (("status", statuses), ("ticker", tickers)):
+            if values:
+                placeholders = ",".join("?" for _ in values)
+                filters.append(f"{column} IN ({placeholders})")
+                params.extend(values)
+        where = " WHERE " + " AND ".join(filters) if filters else ""
         async with conn.execute(
-            f"SELECT {_RUN_SELECT_COLUMNS} FROM runs{where} ORDER BY created_at DESC LIMIT ?",
-            (*params, limit),
+            f"SELECT {_RUN_SELECT_COLUMNS} FROM runs{where} ORDER BY created_at DESC, run_id DESC LIMIT ? OFFSET ?",
+            (*params, limit, offset),
         ) as cursor:
             rows = await cursor.fetchall()
         return [_row_to_run(row) for row in rows]
+
+    async def linked_file_paths(
+        self, paths: Sequence[str], *, excluding_run: str | None = None,
+    ) -> set[str]:
+        if not paths:
+            return set()
+        conn = await self._ensure_connection()
+        placeholders = ",".join("?" for _ in paths)
+        sql = f"SELECT file_path FROM run_artifacts WHERE file_path IN ({placeholders})"
+        params = tuple(paths)
+        if excluding_run is not None:
+            sql += " AND run_id <> ?"
+            params += (excluding_run,)
+        async with conn.execute(sql, params) as cursor:
+            return {row[0] for row in await cursor.fetchall()}
+
+    async def delete_terminal_run(self, run_id: str) -> bool:
+        """Delete a finished run and its child rows in one SQLite statement."""
+        conn = await self._ensure_connection()
+        statuses = tuple(sorted(TERMINAL_RUN_STATUSES))
+        placeholders = ",".join("?" for _ in statuses)
+        async with conn.execute(
+            f"DELETE FROM runs WHERE run_id = ? AND status IN ({placeholders})", (run_id, *statuses)
+        ) as cursor:
+            deleted = cursor.rowcount > 0
+        await conn.commit()
+        return deleted
 
     async def latest_runs_by_ticker(self, tickers: list[str]) -> dict[str, RunRecord]:
         """Most-recent run per ticker, in one query. Empty dict for no tickers.
@@ -571,6 +623,7 @@ def _row_to_run(row: Any) -> RunRecord:
         error=row[9],
         language=row[10],
         source_artifact_id=row[11],
+        **(json.loads(row[12]) if row[12] else {}),
     )
 
 

@@ -72,6 +72,13 @@ class CapabilityAuthMiddleware(BaseHTTPMiddleware):
         if not expected:
             return await call_next(request)  # auth disabled (dev / tests)
 
+        local = getattr(request.app.state, "local_runtime", None)
+        if local is not None:
+            from frontend.local_web import is_public
+
+            if is_public(request.url.path) or local.has_session(request):
+                return await call_next(request)
+
         if request.method == "OPTIONS" or request.url.path in _EXEMPT_PATHS:
             return await call_next(request)
 

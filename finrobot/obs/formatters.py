@@ -7,6 +7,8 @@ import logging
 import sys
 from datetime import datetime, timezone
 
+from finrobot.warning_text import redact_known_secrets
+
 _LEVEL_COLOR = {
     "DEBUG": "\x1b[36m",
     "INFO": "\x1b[32m",
@@ -33,13 +35,13 @@ class JsonFormatter(logging.Formatter):
             "ts": _iso(record),
             "level": record.levelname,
             "logger": record.name,
-            "msg": msg,
+            "msg": redact_known_secrets(msg),
             "request_id": getattr(record, "request_id", "-"),
             "session_id": getattr(record, "session_id", "-"),
             "run_id": getattr(record, "run_id", "-"),
         }
         if record.exc_info:
-            payload["exc"] = self.formatException(record.exc_info)
+            payload["exc"] = redact_known_secrets(self.formatException(record.exc_info))
         return json.dumps(payload, ensure_ascii=False)
 
 
@@ -75,4 +77,4 @@ class HumanFormatter(logging.Formatter):
         line = f"{ts} {level} [{run}] {record.name}  {msg}"
         if record.exc_info:
             line += "\n" + self.formatException(record.exc_info)
-        return line
+        return redact_known_secrets(line)

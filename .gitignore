@@ -43,3 +43,6 @@ logs/
 # 外层 finrobot/。这份副本里的 eastmoney_provider.py 还是修复前的旧版
 # （无腾讯行情备源、无 news_items 契约对齐），带进仓库会让人误改错文件。
 finrobot/finrobot/
+
+# Local exported research reports.
+demo_output/

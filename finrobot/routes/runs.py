@@ -36,8 +36,9 @@ from finrobot.events import (
     StepStarted,
 )
 from finrobot.obs import bind_run
+from finrobot.research_options import ModelSnapshot, ResearchRequirements
 from finrobot.run_store import TERMINAL_RUN_STATUSES, RunRecord, RunStore
-from finrobot.warning_text import safe_error_text
+from finrobot.warning_text import redact_known_secrets, redact_persisted_values, safe_error_text
 
 if TYPE_CHECKING:
     # Annotation-only: pipelines.base pulls the pydantic_ai stack. Kept out of the
@@ -107,6 +108,9 @@ class CreateRunRequest(BaseModel):
     current UI locale at trigger time; None → pipeline falls back to
     settings.language. Stamped onto the artifact's meta.language."""
 
+    research_requirements: ResearchRequirements | None = None
+    expected_model: str | None = None
+
     source_artifact_id: str | None = None
     """When this run is a re-run triggered from an existing report, the id of
     that source artifact. Stamped onto the new artifact's
@@ -154,6 +158,9 @@ class RunDetail(BaseModel):
     failed_validations: list[dict[str, str]] = []
     steps: dict[str, str] | None = None
     error: str | None = None
+    language: str | None = None
+    model_snapshot: ModelSnapshot | None = None
+    research_requirements: ResearchRequirements | None = None
 
 
 async def spawn_run(
@@ -163,6 +170,28 @@ async def spawn_run(
     *,
     language: str | None = None,
     source_artifact_id: str | None = None,
+    research_requirements: ResearchRequirements | None = None,
+    expected_model: str | None = None,
+) -> RunRecord:
+    options = dict(language=language, source_artifact_id=source_artifact_id,
+                   research_requirements=research_requirements, expected_model=expected_model)
+    local = getattr(request.app.state, "local_runtime", None)
+    if local is None:
+        return await _spawn_run(request, pipeline_type, ticker, **options)
+    from finrobot.routes.settings import _settings_mutation_lock
+
+    async with _settings_mutation_lock:
+        if local.stopping or request.app.state.run_tasks:
+            raise HTTPException(status_code=409, detail="当前已有分析任务，或服务正在停止。")
+        if not request.app.state.engine_ready:
+            raise HTTPException(status_code=503, detail="数据引擎正在启动，请稍后再试。")
+        return await _spawn_run(request, pipeline_type, ticker, **options)
+
+
+async def _spawn_run(
+    request: Request, pipeline_type: str, ticker: str, *,
+    language: str | None, source_artifact_id: str | None,
+    research_requirements: ResearchRequirements | None, expected_model: str | None,
 ) -> RunRecord:
     """Create a run record and spawn its pipeline task.
 
@@ -210,7 +239,20 @@ async def spawn_run(
     # 等到跑研报才炸" the Settings auto-test was added to kill. Probe once per
     # (model, key) fingerprint; success is cached (and pre-seeded by a green
     # Settings test), so steady-state submits stay free.
-    await ensure_llm_reachable(request)
+    settings = request.app.state.deps.settings
+    if getattr(request.app.state, "local_runtime", None) is not None:
+        selected = settings.provider_by_id(settings.model_name.partition(":")[0])
+        if selected is None or selected.kind == "test":
+            raise HTTPException(status_code=503, detail="请先配置可用的模型服务商。")
+        if not request.app.state.sub_agents:
+            raise HTTPException(status_code=503, detail="模型引擎未能加载，请检查模型配置并重新保存。")
+    if expected_model is not None and expected_model != settings.model_name:
+        raise HTTPException(status_code=409, detail="当前模型与任务设置不一致，请先保存相应模型。")
+    if research_requirements is not None:
+        if pipeline_type != "research":
+            raise ValueError("该分析类型不支持定制研究要求。")
+        if redact_known_secrets(research_requirements.question) != research_requirements.question:
+            raise ValueError("补充问题中含疑似密钥，请删除后重新提交。")
 
     factories = get_pipeline_factories()
     if pipeline_type not in factories:
@@ -219,15 +261,23 @@ async def spawn_run(
     # shared validator subsumes the old `if not norm: raise` blank check.
     norm = _normalise_ticker(ticker)
 
+    await ensure_llm_reachable(request)
+    provider, _, model = settings.model_name.partition(":")
+    snapshot = ModelSnapshot(provider=provider, model=model or provider)
+    if redact_known_secrets(snapshot.model_dump_json()) != snapshot.model_dump_json():
+        raise HTTPException(status_code=400, detail="模型标识中含疑似密钥。")
     store: RunStore = request.app.state.run_store
     record = await store.create_run(
         pipeline_type,
         norm,
         language=language,
         source_artifact_id=source_artifact_id,
+        model_snapshot=snapshot,
+        research_requirements=research_requirements,
     )
     task = asyncio.create_task(_run_pipeline(record.run_id, request))
     request.app.state.run_tasks[record.run_id] = task
+    task.add_done_callback(lambda _: request.app.state.run_tasks.pop(record.run_id, None))
     return record
 
 
@@ -250,6 +300,8 @@ async def create_run(request_body: CreateRunRequest, request: Request) -> Create
             request_body.ticker,
             language=request_body.language,
             source_artifact_id=request_body.source_artifact_id,
+            research_requirements=request_body.research_requirements,
+            expected_model=request_body.expected_model,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=safe_error_text(exc, limit=500)) from exc
@@ -503,6 +555,9 @@ async def get_run(run_id: str, request: Request) -> RunDetail:
         failed_validations=failed_validations,
         steps=steps_dict,
         error=record.error,
+        language=record.language,
+        model_snapshot=record.model_snapshot,
+        research_requirements=record.research_requirements,
     )
 
 
@@ -541,9 +596,12 @@ async def cancel_run(run_id: str, request: Request) -> CancelRunResponse:
         # Record user intent BEFORE delivering the cancel so the task's
         # CancelledError handler can distinguish this from a shutdown cancel.
         cancel_requested_set(request).add(run_id)
-        if task.cancel():
+        if task.cancelling():
             return CancelRunResponse(run_id=run_id, status="cancelling")
-        # cancel() returned False: the task finished in the race window.
+        if task.cancel():
+            # A task cancelled before entering its main coroutine cannot persist
+            # its own terminal state. Let it unwind and use the orphan path below.
+            await asyncio.gather(task, return_exceptions=True)
         cancel_requested_set(request).discard(run_id)
         refreshed = await store.get_run(run_id)
         if refreshed is not None and refreshed.status in TERMINAL_RUN_STATUSES:
@@ -652,7 +710,10 @@ async def _run_pipeline_impl(run_id: str, request: Request) -> None:
                 run_id=run_id,
                 pipeline_type=record.pipeline_type,
                 ticker=record.ticker,
-                total_steps=len(pipeline.steps),
+                total_steps=len(pipeline.steps) + int(bool(
+                    record.research_requirements and record.research_requirements.needs_analysis
+                    and pipeline.artifact_builder
+                )),
             ),
         )
         await _execute_pipeline_run(run_id, request, store, record, pipeline, started)
@@ -796,7 +857,10 @@ async def _execute_pipeline_run(
                     event="step.retry",
                     run_id=run_id,
                     step=step_index,
-                    total=len(pipeline.steps),
+                    total=len(pipeline.steps) + int(bool(
+                        record.research_requirements and record.research_requirements.needs_analysis
+                        and pipeline.artifact_builder
+                    )),
                     name=name,
                     attempt=attempt,
                     error=safe_error_text(error, limit=500),
@@ -809,6 +873,8 @@ async def _execute_pipeline_run(
         progress=RunProgress(),
         lang=record.language,
         source_artifact_id=record.source_artifact_id,
+        model_snapshot=record.model_snapshot,
+        research_requirements=record.research_requirements,
     )
     duration_s = round(time.monotonic() - started, 1)
     result_json = _result_to_json(result)
@@ -820,7 +886,12 @@ async def _execute_pipeline_run(
     # list_artifacts and any consumer reflect what was actually produced.
     artifact_type: str | None = None
     if artifact_id:
-        artifact_type = await _resolve_artifact_type(request, artifact_id)
+        artifact = await _load_persisted_artifact(request, artifact_id)
+        if artifact is not None:
+            result_json["warnings"] = list(dict.fromkeys([
+                *result_json["warnings"], *artifact.outputs.warnings, *artifact.compute_version.formula_warnings,
+            ]))
+        artifact_type = str(artifact.type) if artifact is not None else None
         await store.add_artifact(
             run_id,
             artifact_type=artifact_type or "artifact",
@@ -857,8 +928,8 @@ async def _execute_pipeline_run(
         status="completed",
         completed_at=_iso_now(),
         duration_s=duration_s,
-        result_text=result.format_summary(),
-        result_json=result_json,
+        result_text=redact_known_secrets(result.format_summary()),
+        result_json=redact_persisted_values(result_json),
     )
     if artifact_id:
         # A new artifact just landed in the store. Drop the dashboard's
@@ -872,24 +943,16 @@ async def _execute_pipeline_run(
         invalidate_dashboard_caches()
 
 
-async def _resolve_artifact_type(request: Request, artifact_id: str) -> str | None:
-    """Fetch the persisted artifact's real type (dcf/lbo/comps/...).
-
-    The pipeline result only carries an ``artifact_id``; the canonical type
-    lives on the saved Artifact. We read it from the artifact_store so the
-    completion events name the true product instead of the opaque "artifact"
-    placeholder. Returns None if the store is absent or the artifact can't be
-    loaded — callers degrade to the placeholder rather than failing the run.
-    """
+async def _load_persisted_artifact(request: Request, artifact_id: str):
+    """Read the artifact's canonical type and output-contract warnings."""
     artifact_store = getattr(request.app.state, "artifact_store", None)
     if artifact_store is None:
         return None
     try:
-        artifact = await artifact_store.get(artifact_id)
+        return await artifact_store.get(artifact_id)
     except (OSError, ValueError, KeyError):
-        logger.warning("Could not load artifact %s to resolve its type", artifact_id)
+        logger.warning("Could not read metadata for artifact %s", artifact_id)
         return None
-    return str(artifact.type) if artifact is not None else None
 
 
 async def _append(store: RunStore, event: RunEvent) -> int:

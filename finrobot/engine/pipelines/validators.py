@@ -596,7 +596,7 @@ def validate_lbo_result(result: LBOResult) -> ValidationResult:
 
 def validate_catalyst_analysis(analysis: CatalystAnalysis) -> ValidationResult:
     """Validate catalyst analysis output."""
-    if not analysis.events:
+    if not analysis.events and not analysis.market_sources_checked:
         return ValidationResult(passed=False, error="No catalyst events found")
     if not (-5.0 <= analysis.net_sentiment <= 5.0):
         return ValidationResult(

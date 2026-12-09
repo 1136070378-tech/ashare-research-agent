@@ -3,11 +3,41 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
+from typing import Any
 
 # Internal upstream endpoints / httpx "for url '...'" tails are audit detail, not
 # analyst-facing copy. APIs that return warnings verbatim should pass through this
 # sanitizer before serializing responses.
 _URL_TAIL_RE = re.compile(r"\s*for url\s+['\"]?https?://[^'\"\s]+['\"]?", re.IGNORECASE)
+_known_secrets: set[str] = set()
+_SECRET_FIELD_RE = re.compile(
+    r"""((?:api[_ -]?key|access[_ -]?code|token|authorization|password)["']?\s*[:=]\s*["']?(?:bearer\s+)?)[^"'\s&,;]+""",
+    re.IGNORECASE,
+)
+_KEY_PREFIX_RE = re.compile(r"\b(?:sk-|sk-ant-|AIza)[A-Za-z0-9_-]{8,}")
+
+
+def remember_secrets(values: Iterable[str]) -> None:
+    _known_secrets.update(value for value in values if value and len(value) >= 4)
+
+
+def redact_known_secrets(text: str) -> str:
+    for secret in sorted(_known_secrets.copy(), key=len, reverse=True):
+        text = text.replace(secret, "[已隐藏]")
+    return _KEY_PREFIX_RE.sub("[已隐藏]", _SECRET_FIELD_RE.sub(r"\1[已隐藏]", text))
+
+
+def redact_persisted_values(value: Any) -> Any:
+    if isinstance(value, str):
+        return redact_known_secrets(value)
+    if isinstance(value, list):
+        return [redact_persisted_values(item) for item in value]
+    if isinstance(value, dict):
+        return {key: redact_persisted_values(item) for key, item in value.items()}
+    return value
+
+
 _BARE_URL_RE = re.compile(r"https?://\S+")
 
 
@@ -17,7 +47,7 @@ def humanize_warnings(warnings: list[str]) -> list[str]:
     for warning in warnings:
         # httpx renders "<msg> for url '<url>'\nFor more information check: <mdn>".
         # Keep the useful first line and strip endpoint details from it.
-        text = warning.split("\n", 1)[0]
+        text = redact_known_secrets(warning.split("\n", 1)[0])
         text = _URL_TAIL_RE.sub("", text)
         text = _BARE_URL_RE.sub("", text)
         text = re.sub(r"\s{2,}", " ", text).strip()
