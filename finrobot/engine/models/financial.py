@@ -992,7 +992,9 @@ class HistoricalMetrics(BaseModel):
     operating_income: list[float]
     operating_margin: list[float | None]
     net_income: list[float]
-    eps: list[float]
+    eps: list[float | None]
+    # None marks older snapshots whose missing EPS was stored as zero.
+    eps_data_available: bool | None = None
     pe_ratio: list[float | None]
     cagr_revenue: float | None
     ticker: str

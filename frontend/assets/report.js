@@ -1,4 +1,5 @@
-import {api, badge, byId, detailLabels, displayTime, displayWarnings, element, focusLabels, message, modelId, warningList} from "./shared.js";
+import {displayTime, element, focusLabels, detailLabels, message, warningList} from "./shared.js?v=2";
+import {isAshareReport, renderAshareGovernance} from "./report-governance.js?v=1";
 
 const gapLabels = {
   cash_profit_periods_unavailable: "缺少同一财年、同一口径下可配对的经营现金流与净利润。",
@@ -99,7 +100,7 @@ function renderMarkdown(parent, markdown) {
   }
 }
 
-function showFocus(meta) {
+function showFocus(byId, meta) {
   const requirements = meta.research_requirements;
   if (!requirements) return;
   byId("report-focus").hidden = false;
@@ -161,7 +162,7 @@ function showSources(list, records, hostname) {
 
 const dateOnly = (stamp) => stamp ? String(stamp).slice(0, 10) : "";
 
-function showNewsAndAnnouncements(snapshot, news, catalysts) {
+function showNewsAndAnnouncements(byId, snapshot, news, catalysts) {
   const events = catalysts?.events || [];
   const reviewed = catalysts?.items_reviewed;
   const available = news?.items_available;
@@ -189,29 +190,24 @@ function showNewsAndAnnouncements(snapshot, news, catalysts) {
   if (foundEvents || foundNews || foundNotices) byId("report-announcements").hidden = false;
 }
 
-function showPeers(snapshot, candidates) {
+function showPeers(byId, snapshot, candidates) {
   const validated = Array.isArray(snapshot?.peers) && snapshot.peers.length > 0;
-  const peers = validated ? snapshot.peers : candidates?.peers;
-  if (!Array.isArray(peers) || !peers.length) return;
-  if (!validated) {
-    byId("report-peers-heading").textContent = "候选同行";
-    byId("peer-ev-heading").hidden = true;
-    const date = candidates.trade_date ? `（${candidates.trade_date}）` : "";
-    message(byId("report-peers-note"), `东方财富同行快照${date}，市盈率为 TTM 口径，供对照参考。`);
-  }
+  const peers = candidates?.peers;
+  if (validated || !Array.isArray(peers) || !peers.length) return;
+  const date = candidates.trade_date ? `（${candidates.trade_date}）` : "";
+  message(byId("report-peers-note"), `东方财富同行快照${date}，市盈率为 TTM 口径，供对照参考。`);
   const multiple = (value) => Number.isFinite(value) ? `${value.toFixed(2)}×` : "—";
   for (const peer of peers) {
     const row = element("tr");
     for (const value of [peer.name || "—", peer.ticker, multiple(peer.pe_ratio)]) {
       row.append(element("td", value));
     }
-    if (validated) row.append(element("td", multiple(peer.ev_ebitda)));
     byId("peer-rows").append(row);
   }
   byId("report-peers").hidden = false;
 }
 
-function showConsensus(snapshot) {
+function showConsensus(byId, snapshot) {
   if (!Array.isArray(snapshot?.estimates)) return;
   byId("report-consensus").hidden = false;
   const note = byId("report-consensus-note");
@@ -242,55 +238,41 @@ function showConsensus(snapshot) {
   byId("report-consensus-table").hidden = false;
 }
 
-async function getReport() {
-  const params = new URLSearchParams(location.search);
-  const isLegacy = params.get("legacy") === "1";
-  const id = params.get("id");
-  if (!isLegacy && !id) {
-    message(byId("report-load"), "缺少报告编号，请从研究历史打开报告。", "error");
-    return;
-  }
-  try {
-    const artifact = await api(isLegacy ? "/api/local/legacy" : `/api/artifacts/${encodeURIComponent(id)}`);
-    const {meta, inputs, outputs} = artifact;
-    const company = inputs.raw_data.company_name;
-    const title = [company, artifact.ticker].filter(Boolean).join(" · ") || "研究报告";
-    const reference = outputs.structured.a_share_eps_consensus;
-    const warnings = displayWarnings([
-      ...outputs.warnings, ...artifact.compute_version.formula_warnings, ...(reference?.warnings || []),
-    ], artifact.ticker);
-    byId("report-title").textContent = title;
-    document.title = `${title} · A 股 AI 研报平台`;
-    badge(byId("report-status"), isLegacy ? "旧导出" : warnings.length ? "已存报告 · 有说明" : "已存报告", warnings.length ? "warn" : "ok");
-    const currency = outputs.structured.currency || {};
-    const values = [
-      `生成时间 ${displayTime(meta.created_at)}`,
-      `模型 ${modelId(meta.model_snapshot) || "未记录"}`,
-      `数据来源 ${inputs.data_source || "未记录"}`,
-      `行情币种 ${currency.quote_currency || inputs.raw_data.quote_currency || "未记录"}`,
-      `财务币种 ${currency.reporting_currency || inputs.raw_data.reporting_currency || "未记录"}`,
-    ];
-    byId("report-meta").replaceChildren(...values.map((value) => element("span", value)));
-    warningList(byId("report-warnings"), warnings);
-    byId("coverage-warnings").hidden = warnings.length === 0;
-    if (!isLegacy && artifact.ticker) {
-      const link = byId("original-report");
-      link.href = `/stocks/${encodeURIComponent(artifact.ticker)}/runs/${encodeURIComponent(id)}`;
-      link.hidden = false;
-    }
-    showNewsAndAnnouncements(outputs.structured.market_announcements, outputs.structured.a_share_news,
-      outputs.structured.catalyst_analysis);
-    showPeers(outputs.structured.peer_analysis, outputs.structured.a_share_peer_candidates);
-    showConsensus(reference);
-    showFocus(meta);
+
+export function renderReportSupplements(container, artifact) {
+  const content = document.getElementById("workspace-report-supplements").content.cloneNode(true);
+  const byId = (id) => content.getElementById(id);
+  const {meta, outputs} = artifact;
+  const {structured} = outputs;
+  showFocus(byId, meta);
+  showNewsAndAnnouncements(byId, structured.market_announcements, structured.a_share_news, structured.catalyst_analysis);
+  showPeers(byId, structured.peer_analysis, structured.a_share_peer_candidates);
+  showConsensus(byId, structured.a_share_eps_consensus);
+  if (outputs.report_markdown) {
     const body = byId("report-body");
     body.lang = meta.language === "en" ? "en" : "zh-CN";
-    byId("report-body-heading").textContent = outputs.report_markdown ? "标准研报" : "报告摘要";
-    renderMarkdown(body, outputs.report_markdown || outputs.summary_text || "这条历史记录没有保存正文。");
-    byId("report").hidden = false;
-    message(byId("report-load"), "");
-  } catch (error) {
-    message(byId("report-load"), error.message, "error");
+    renderMarkdown(body, outputs.report_markdown);
+    byId("report-transcript").hidden = false;
   }
+  container.replaceChildren(content);
 }
-getReport();
+
+export async function styleReportExport(html, artifact) {
+  const reply = await fetch(new URL("report-theme.css?v=2", import.meta.url));
+  if (!reply.ok) throw new Error("无法读取报告导出样式。");
+  const theme = await reply.text();
+  const notes = element("aside", undefined, "workspace-report-supplements report-export-notes");
+  renderReportSupplements(notes, artifact);
+  let governance = "";
+  if (isAshareReport(artifact) && artifact.type === "equity_research") {
+    const template = document.createElement("template");
+    template.id = "workspace-a-share-governance";
+    renderAshareGovernance(template.content, artifact);
+    governance = template.outerHTML;
+  }
+  return html
+    .replace("<html lang=", "<html data-workspace-report lang=")
+    .replace('<meta name="generator" content="FinRobot" />', '<meta name="generator" content="A 股 AI 研报" />')
+    .replace("</head>", () => "<style>" + theme + "</style></head>")
+    .replace('<div id="root"></div>', () => '<div id="root"></div>' + governance + notes.outerHTML);
+}

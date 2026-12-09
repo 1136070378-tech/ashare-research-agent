@@ -46,7 +46,7 @@ MNA_SHARE_JUMP_THRESHOLD: Final[float] = 1.15
 def detect_mna_transition(
     current_shares: float | None,
     annual_net_income: Sequence[float],
-    annual_eps: Sequence[float],
+    annual_eps: Sequence[float | None],
     *,
     threshold: float = MNA_SHARE_JUMP_THRESHOLD,
 ) -> bool:
@@ -64,7 +64,7 @@ def detect_mna_transition(
     if current_shares is None or current_shares <= 0:
         return False
     for ni, eps in zip(reversed(list(annual_net_income)), reversed(list(annual_eps))):
-        if ni > 0 and eps > 0:
+        if ni > 0 and eps is not None and eps > 0:
             baseline_shares = ni / eps
             if baseline_shares > 0:
                 return current_shares / baseline_shares > threshold

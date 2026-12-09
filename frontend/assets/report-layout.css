@@ -1,0 +1,34 @@
+html[data-workspace-report] body {
+  background: var(--bg-void);
+  color: var(--text-primary);
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  margin: 0;
+}
+
+.workspace-report-header { flex: none; }
+.workspace-report-header .top-inner { min-height: 56px; max-width: 1300px; }
+.workspace-report-header .brand { font-size: 1rem; }
+.workspace-report-scroll { flex: 1; min-height: 0; overflow: auto; }
+.workspace-report-scroll [data-testid="report-toolbar"] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  flex-wrap: wrap;
+}
+.workspace-report-scroll [data-testid="report-back"] { display: none !important; }
+.workspace-report-scroll [data-testid="report-toolbar"] button {
+  background: var(--surface);
+  color: var(--text-primary);
+  font-family: var(--font-body);
+}
+
+@media (max-width: 780px) {
+  .workspace-report-scroll .report-doc > div {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 14px !important;
+    padding-inline: 16px !important;
+  }
+  .workspace-report-scroll .report-doc > div > aside { position: static !important; max-height: none !important; }
+  .workspace-report-scroll [data-testid="report-toolbar"] { margin-inline: -16px !important; padding-inline: 16px !important; }
+}

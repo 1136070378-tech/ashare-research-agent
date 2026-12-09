@@ -19,6 +19,8 @@ class DataType(StrEnum):
     QUOTE = "quote"
     NEWS = "news"
     MARKET_ANNOUNCEMENTS = "market_announcements"  # A-share exchange disclosures
+    A_SHARE_HOLDER_SNAPSHOT = "a_share_holder_snapshot"
+    A_SHARE_GOVERNANCE_DISCLOSURES = "a_share_governance_disclosures"
     EARNINGS = "earnings"
     # FILINGS retained as alias to FILINGS_10K (2026-05 EdgarTools migration).
     # Cache layer treats both keys as the same slot (verified in

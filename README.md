@@ -70,7 +70,7 @@
 | `frontend/` | 平台脚本、共用启动器、同源页面、认证与历史适配、原生网页资源 |
 | `main.py`、`finrobot/server.py` | 现有 FastAPI 服务与生命周期 |
 | `finrobot/routes/`、`finrobot/engine/` | 原任务、数据、设置、计算与报告校验 |
-| `static/` | 原报告详情页及网页构建产物 |
+| `static/` | 部署网页及共用的报告图表、章节和导出组件 |
 | `demo_output/` | 可选的旧报告导出 |
 
 ## 当前验证和限制

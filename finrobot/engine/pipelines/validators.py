@@ -76,9 +76,12 @@ def validate_technical_analysis(output: object) -> ValidationResult:
 
 
 def validate_ownership_governance(output: object) -> ValidationResult:
-    """Ownership & Governance validator for SEC-backed structured output."""
+    """Validate A-share disclosures and the SEC-backed ownership snapshot."""
+    from finrobot.engine.models.a_share_governance import AShareGovernance
     from finrobot.engine.models.sec import OwnershipGovernanceAnalysis
 
+    if isinstance(output, AShareGovernance):
+        return ValidationResult(passed=True)
     if not isinstance(output, OwnershipGovernanceAnalysis):
         return ValidationResult(
             passed=False,
