@@ -67,12 +67,18 @@ def normalize_financials(result: DataResult) -> NormalizedFinancials:
     country = data.get("country")
     is_adr = data.get("is_adr")
 
+    from finrobot.engine.data.ashare import is_a_share
+    from finrobot.engine.primitives.industry import ashare_industry
+
+    industry = data.get("industry")
+    if is_a_share(ticker):
+        industry = ashare_industry(industry, data.get("company_name"))
     period_end = _parse_date(data.get("fiscal_year") or data.get("date"))
     _raw_basis: str = data.get("period_basis") or ""
     _basis_unknown = _raw_basis not in ("ttm", "annual", "quarterly")
     period_basis = "ttm" if _basis_unknown else _raw_basis
     as_of = _date_to_dt(period_end) if period_end else result.timestamp
-    lag = _ttm_lag_quarters(period_end, result.timestamp)
+    lag = _ttm_lag_quarters(period_end, result.timestamp) if period_basis == "ttm" else None
 
     degraded: list[str] = []
     if _basis_unknown:
@@ -105,6 +111,9 @@ def normalize_financials(result: DataResult) -> NormalizedFinancials:
         shares_outstanding=_f(data.get("shares_outstanding")),
         current_price=_f(data.get("current_price")),
         pe_ratio=_f(data.get("pe_ratio")),
+        quote_date=data.get("quote_date") if result.provider == "eastmoney" else None,
+        quote_pe_ttm=_f(data.get("pe_ratio")) if result.provider == "eastmoney" else None,
+        quote_pb_mrq=_f(data.get("pb_ratio")) if result.provider == "eastmoney" else None,
         pe_ttm_lag_quarters=lag,
         total_debt=_f(data.get("total_debt")),
         total_cash=_f(data.get("total_cash")),
@@ -124,7 +133,7 @@ def normalize_financials(result: DataResult) -> NormalizedFinancials:
         forward_eps=_f(data.get("forward_eps")),
         forward_pe=_f(data.get("forward_pe")),
         trailing_eps=_f(data.get("trailing_eps")),
-        industry=data.get("industry"),
+        industry=industry,
         sector=data.get("sector"),
         country=country,
         is_adr=is_adr,

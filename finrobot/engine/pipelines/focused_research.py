@@ -83,9 +83,11 @@ def _report_evidence(artifact: Artifact) -> tuple[dict[str, ResearchEvidence], l
             if field in blocked or i >= len(values):
                 continue
             value = values[i]
-            # HistoricalMetrics fills missing amounts with zero. The snapshot
-            # cannot distinguish that placeholder from a reported zero.
-            if unit != "ratio" and value == 0:
+            mask = history.get("missing_amounts") or []
+            if i < len(mask):
+                if field in mask[i]:
+                    continue
+            elif unit != "ratio" and value == 0:
                 continue
             add(f"{field}_{i}", label, value, unit, source)
         profit = evidence.get(f"net_income_{i}")
@@ -172,6 +174,7 @@ async def analyze_focus(
         '{"text":"interpretation","evidence":["exact_evidence_id"]}) and gaps '
         "(an array of short statements of what cannot be determined). "
         "Address the requested focus and question using only the provided frozen evidence. "
+        "Use objective declarative statements. Do not repeat the question or use rhetorical questions. "
         "Each finding must explain what its cited evidence supports. Do not transcribe "
         "numbers, dates, ticker codes or number words in prose; the application renders "
         "verified numbers beside each finding. Compare cash flow with net income only within "

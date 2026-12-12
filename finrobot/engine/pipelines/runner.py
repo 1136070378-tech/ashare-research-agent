@@ -24,7 +24,7 @@ from finrobot.engine.compute.coordinators.news import (
     sanitize_untrusted_block,
     sanitize_untrusted_text,
 )
-from finrobot.engine.data.ashare import pricing_currency_for
+from finrobot.engine.data.ashare import is_a_share, pricing_currency_for
 from finrobot.engine.data.interface import ProviderError
 from finrobot.engine.data.normalize.contracts import (
     NormalizedFinancials,
@@ -32,6 +32,7 @@ from finrobot.engine.data.normalize.contracts import (
     financials_with_display_price,
 )
 from finrobot.engine.data.types import DataType
+from finrobot.engine.models.a_share_governance import AShareGovernance
 from finrobot.engine.models.financial import CatalystAnalysis, CatalystEvent, StepOutput
 from finrobot.engine.pipelines.protocols import ArtifactBuilder, ProgressCallback
 from finrobot.engine.pipelines.result import PipelineResult
@@ -541,6 +542,28 @@ class Pipeline:
                 lang=effective_lang,
             )
 
+            if is_a_share(ticker) and step.name in {"report", "thesis", "peer_analysis"}:
+                prompt += (
+                    "\nFor EastMoney: financial statements use the indicated fiscal year. "
+                    "Market snapshot P/E is TTM, peer P/E based on annual net income is fiscal-year P/E. "
+                    "Do not call FY amounts TTM. Distinguish parent earnings and consolidated operating cash flow. "
+                    "A sensitivity range is not a probability interval. Explicitly flag scenario inputs. "
+                    "Never imply the use of an absent model or publish a withheld target. "
+                    "For missing industry or unsupported valuation, explain the limitation prominently. "
+                    "Use declarative language throughout. Avoid questions and Q&A headings."
+                )
+                if effective_lang == "zh":
+                    prompt += (
+                        "\n面向中文读者。首段概括经营变化、证据和最大不确定性。用简洁、可核验的判断作为小标题。"
+                        "标题和正文使用客观陈述句或名词短语，禁止疑问、反问、自问自答或面向读者的指令。"
+                        "例如用「估值分歧与关键假设」「现金流与盈利质量」「后续观察指标」。"
+                        "逐段讲清变化的幅度、可能原因和仍待验证的条件，不把相关性写成因果。"
+                        "避免第一人称、口号、夸张比喻和翻译腔。不要把提示词中的写作要求当作小标题。"
+                        "区分已披露事实、模型假设和推断。人民币金额统一用亿元或元，单位写在表头。"
+                        "评级、风险限制和不提供目标价的实质理由要保留，用自然中文解释一次，"
+                        "不抄内部字段名、英文指令、校验日志或工作流程。合并同一事件的多篇报道。"
+                    )
+
             if research_requirements and research_requirements.detail != "standard" and step.name in {"thesis", "report"}:
                 style = ("brief and focused" if research_requirements.detail == "concise"
                          else "detailed about assumptions, uncertainties, and interpretation")
@@ -560,7 +583,12 @@ class Pipeline:
                     structured_results,
                     step_index=i,
                     progress=progress,
-                    step_kwargs=step_kwargs,
+                    step_kwargs=(
+                        {**step_kwargs, "valuation_scenario": research_requirements.valuation}
+                        if is_a_share(ticker) and step.name == "financial_modeling"
+                        and research_requirements and research_requirements.valuation
+                        else step_kwargs
+                    ),
                     run_warnings=run_warnings,
                 )
             except _STEP_BOUNDARY_EXCEPTIONS as exc:
@@ -1051,6 +1079,12 @@ class Pipeline:
                     continue
                 if name == "a_share_peer_candidates":
                     continue  # Provider quotes are for the report's reference table only.
+                if name == "ownership_governance_analysis" and isinstance(model, AShareGovernance):
+                    sc_parts.append(
+                        "A-share controllers, shareholders and public governance disclosures are "
+                        "shown separately from the narrative. Do not infer omitted ownership facts."
+                    )
+                    continue
                 if name == "a_share_eps_consensus":
                     if isinstance(model, dict) and model.get("estimates"):
                         sc_parts.append(

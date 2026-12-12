@@ -33,7 +33,7 @@ import os
 from pathlib import Path
 
 from fastapi import Request
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -197,6 +197,14 @@ if LOCAL_WEB:
 if STATIC_DIR.exists():
     app.mount("/assets", StaticFiles(directory=STATIC_DIR / "assets"), name="assets")
 
+if LOCAL_WEB:
+    @app.get("/{full_path:path}", response_model=None, include_in_schema=False)
+    async def _workspace_fallback(full_path: str) -> RedirectResponse | JSONResponse:
+        if full_path.startswith(("api/", "chat", "health", "openapi.json")):
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        return RedirectResponse("/workspace")
+
+elif STATIC_DIR.exists():
     @app.get("/", include_in_schema=False)
     async def _index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")

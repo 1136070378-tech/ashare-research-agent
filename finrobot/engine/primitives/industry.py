@@ -390,6 +390,23 @@ def semiconductor_role(profile: dict[str, object] | None) -> str | None:
     return "semiconductor_other"
 
 
+def ashare_industry(industry: str | None, company: str | None) -> str | None:
+    """Use issuer names only for unambiguous bank/insurer designations."""
+    name = (company or "").strip().removesuffix("-U")
+    label = (industry or "").strip()
+    if name.endswith("银行") and not name.endswith("非银行"):
+        return label if is_bank(label) else "银行"
+    if (name in {"中国平安", "中国太保"} or name.endswith(("人寿", "人保", "财险", "保险"))) and not _cn_insurer(label):
+        return "保险"
+    return label or None
+
+
+def _cn_insurer(label: str) -> bool:
+    return any(k in label for k in ("保险", "寿险", "财险", "人寿")) and not any(
+        k in label for k in ("经纪", "代理", "中介", "服务", "软件")
+    )
+
+
 def is_bank(
     industry: str | None = None,
     sector: str | None = None,
@@ -408,6 +425,10 @@ def is_bank(
     Returns:
         True if the company should use DDM instead of FCF-DCF.
     """
+    if industry and "非银行" not in industry and any(part.strip().endswith(("银行", "银行业", "银行股", "银行Ⅱ", "银行Ⅲ")) or
+                        part.strip() in {"城商行", "农商行", "国有大行", "股份行"}
+                        for part in industry.replace("－", "-").split("-")):
+        return True
     if industry and _norm_industry(industry) in _BANK_INDUSTRIES_NORM:
         return True
     if (
@@ -455,7 +476,7 @@ def is_balance_sheet_financial(
     if not industry:
         return False
     low = industry.lower()
-    if "bank" in low:
+    if is_bank(industry) or _cn_insurer(industry) or "bank" in low:
         return True
     if "insurance" in low and "broker" not in low:
         return True
@@ -490,6 +511,8 @@ def is_non_life_insurer(
     if not industry:
         return False
     low = industry.lower()
+    if _cn_insurer(industry):
+        return not any(word in industry for word in ("寿险", "人寿"))
     if "insurance" not in low or "broker" in low:
         return False
     return "life" not in low

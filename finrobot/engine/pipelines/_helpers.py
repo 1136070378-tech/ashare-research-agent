@@ -578,6 +578,18 @@ async def execute_peer_analysis(
         xbrl_data=target_xbrl,
         fmp_api_key=getattr(deps.settings, "fmp_api_key", None),
     )
+    if is_a_share(ticker):
+        # No FY/TTM mixing in the peer median, even on provider fallback.
+        matched = [
+            p for p in peers if p.period_basis == target.period_basis
+            and p.period_end == target.period_end and target.period_end is not None
+            and p.financial_sector == target.financial_sector
+        ]
+        if not matched:
+            raise ProviderError("缺少与目标公司财务期间及行业口径匹配的同行。")
+        if len(matched) < len(peers):
+            thin_warning = f"已排除 {len(peers)-len(matched)} 家财务期间或行业口径不匹配的同行，剩余 {len(matched)} 家。"
+        peers = matched
     # Enrich the target with the SAME forward口径 as the peers (build_xbrl_aligned_company
     # only does trailing). Mirror the peer path EXACTLY: derive usd_safe + the USD
     # trailing-EPS anchor from signals that SURVIVE normalization (target_fin.market.is_adr
@@ -932,7 +944,10 @@ def build_valuation_synthesis(
     # the row now shows for foreign issuers (TSM/SAP-class) whose native forward
     # EBITDA the FX guard abstained, priced off the canonical TTM EBITDA instead.
     ttm_ebitda: float | None = (
-        financial_data.income.ebitda if isinstance(financial_data, FinancialData) else None
+        financial_data.income.ebitda
+        if isinstance(financial_data, FinancialData)
+        and (not financial_data.provenance or financial_data.provenance.period_basis == "ttm")
+        else None
     )
 
     # Commodity-cyclical → add the P/B comps row as the primary relative multiple.

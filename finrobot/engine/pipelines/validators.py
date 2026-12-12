@@ -76,9 +76,12 @@ def validate_technical_analysis(output: object) -> ValidationResult:
 
 
 def validate_ownership_governance(output: object) -> ValidationResult:
-    """Ownership & Governance validator for SEC-backed structured output."""
+    """Validate A-share disclosures and the SEC-backed ownership snapshot."""
+    from finrobot.engine.models.a_share_governance import AShareGovernance
     from finrobot.engine.models.sec import OwnershipGovernanceAnalysis
 
+    if isinstance(output, AShareGovernance):
+        return ValidationResult(passed=True)
     if not isinstance(output, OwnershipGovernanceAnalysis):
         return ValidationResult(
             passed=False,
@@ -480,7 +483,10 @@ def validate_peer_comps(comps: PeerComps) -> ValidationResult:
             passed=False,
             error="Peer comps failed sanity check: " + "; ".join(violations),
         )
-    if comps.median_ev_ebitda is None:
+    if comps.target.financial_sector:
+        if comps.median_pb is None and comps.median_pe is None:
+            return ValidationResult(passed=False, error="金融同行缺少可用的市净率和市盈率")
+    elif comps.median_ev_ebitda is None:
         return ValidationResult(passed=False, error="Median EV/EBITDA statistics not computed")
 
     # Non-fatal data-quality warnings → comps.warnings (caller may mutate):

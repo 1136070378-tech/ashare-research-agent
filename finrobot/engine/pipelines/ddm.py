@@ -32,6 +32,7 @@ from finrobot.engine.data.interface import ProviderError
 from finrobot.engine.data.providers.fx import fetch_fx_rate_to_usd
 from finrobot.engine.data.types import DataType
 from finrobot.engine.deps import FinRobotDeps
+from finrobot.research_options import ValuationScenario
 from finrobot.engine.models.financial import DDMInputs, FinancialData, StepOutput
 from finrobot.engine.primitives.book_value import reconcile_book_value_to_price_basis
 from finrobot.engine.primitives.industry import is_non_life_insurer
@@ -204,7 +205,9 @@ async def _execute_ddm_seed(
         # unaffected, and a distorted name degrades to nominal growth.
         logger.debug("DIVIDENDS unavailable for %s: %s", ticker, _div_err)
 
-    ddm_inputs = seed_ddm_inputs(financial_data, _fin, dividend_history=dividend_history)
+    scenario = _kwargs.get("valuation_scenario")
+    overrides = scenario.model_dump(exclude_none=True) if isinstance(scenario, ValuationScenario) else {}
+    ddm_inputs = seed_ddm_inputs(financial_data, _fin, dividend_history=dividend_history, **overrides)
 
     return StepOutput(text=ddm_inputs.model_dump_json(), structured=ddm_inputs)
 

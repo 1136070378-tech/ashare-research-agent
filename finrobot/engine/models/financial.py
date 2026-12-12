@@ -106,6 +106,10 @@ class MarketData(BaseModel):
     shares_outstanding: float = Field(gt=0)
     current_price: float = Field(gt=0)
     pe_ratio: float | None = None
+    # Keep the original exchange-date observations separate from repriced multiples.
+    quote_date: str | None = None
+    quote_pe_ttm: float | None = None
+    quote_pb_mrq: float | None = None
     price_52w_high: float | None = None
     price_52w_low: float | None = None
     # Trailing-52-week PRICE return (NOT total return — dividends excluded), in
@@ -325,6 +329,9 @@ class CompanyFinancials(BaseModel):
 
     ticker: str
     name: str | None = None
+    financial_sector: bool = False
+    period_basis: str | None = None
+    period_end: date | None = None
     revenue: float
     # None ≠ 0: a provider that omits these must not be treated as zero EBITDA /
     # earnings / margin — that fabrication poisoned the peer median and the NOPAT
@@ -992,10 +999,16 @@ class HistoricalMetrics(BaseModel):
     operating_income: list[float]
     operating_margin: list[float | None]
     net_income: list[float]
-    eps: list[float]
+    eps: list[float | None]
+    # None marks older snapshots whose missing EPS was stored as zero.
+    eps_data_available: bool | None = None
     pe_ratio: list[float | None]
     cagr_revenue: float | None
     ticker: str
+    # Older runs zero-filled absent amounts. Preserve that compute contract
+    # but explicitly record which fields were missing for each annual column.
+    missing_amounts: list[list[str]] = Field(default_factory=list)
+    return_on_equity: list[float | None] = Field(default_factory=list)
     price_data_available: bool = False
     operating_cash_flow: list[float] = Field(default_factory=list)
     investing_cash_flow: list[float] = Field(default_factory=list)

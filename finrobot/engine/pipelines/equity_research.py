@@ -12,10 +12,12 @@ from pydantic import ValidationError
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import AgentRunError
 
-from finrobot.engine.data.interface import ProviderError
+from finrobot.engine.data.interface import DataResult, ProviderError
 from finrobot.engine.data.ashare import is_a_share, money, money_compact
 from finrobot.engine.data.types import DataType
 from finrobot.engine.deps import FinRobotDeps
+from finrobot.engine.models.a_share_governance import AShareOwnershipSnapshot, build_a_share_governance
+from finrobot.research_options import ValuationScenario
 from finrobot.engine.models.financial import (
     CatalystAnalysis,
     CatalystEvent,
@@ -540,6 +542,17 @@ async def _execute_catalyst_analysis(
     return StepOutput(text=narrative, structured=analysis, warnings=warnings)
 
 
+async def _optional_governance_source(
+    deps: FinRobotDeps, ticker: str, data_type: DataType,
+) -> DataResult | None:
+    try:
+        result = await asyncio.wait_for(deps.data_layer.fetch(data_type, ticker), timeout=20)
+    except (TimeoutError, ProviderError, OSError, httpx.HTTPError) as exc:
+        logger.warning("A-share governance data unavailable for %s/%s: %s", ticker, data_type, type(exc).__name__)
+        return None
+    return None if result.data.get("error") else result
+
+
 async def _execute_ownership_governance_analysis(
     agent: Agent[Any, Any],  # noqa: ARG001
     deps: FinRobotDeps,
@@ -549,11 +562,47 @@ async def _execute_ownership_governance_analysis(
     **_kwargs: object,
 ) -> StepOutput:
     if is_a_share(ticker):
-        return StepOutput(text=(
-            "The SEC-specific ownership and governance module does not apply to this A-share listing. "
-            "See the A-share exchange disclosures for announcements. Structured A-share ownership data "
-            "was not collected."
-        ))
+        holder_result, disclosure_result = await asyncio.gather(
+            _optional_governance_source(deps, ticker, DataType.A_SHARE_HOLDER_SNAPSHOT),
+            _optional_governance_source(deps, ticker, DataType.A_SHARE_GOVERNANCE_DISCLOSURES),
+        )
+        ownership = None
+        if holder_result is not None:
+            try:
+                ownership = AShareOwnershipSnapshot.model_validate(holder_result.data)
+            except ValidationError:
+                logger.warning("Invalid cached A-share holder snapshot for %s", ticker)
+
+        notices = disclosure_result.data.get("records") if disclosure_result is not None else None
+        source: Literal["cninfo", "report_snapshot"] | None = None
+        if isinstance(notices, list) and notices:
+            source = "cninfo"
+        else:
+            saved = structured_context.get("market_announcements")
+            notices = saved.get("records") if isinstance(saved, dict) else None
+            if isinstance(notices, list) and notices:
+                source = "report_snapshot"
+        governance = build_a_share_governance(
+            ownership=ownership,
+            ownership_stale=bool(ownership and holder_result and holder_result.from_stale_cache),
+            records=notices if isinstance(notices, list) else [],
+            disclosure_source=source,
+            disclosures_stale=bool(source == "cninfo" and disclosure_result and disclosure_result.from_stale_cache),
+        )
+        warnings = []
+        if governance.ownership is None:
+            warnings.append("本次未取得 A 股股东快照。")
+        if governance.inspected_count == 0:
+            warnings.append("本次未取得可核对的 A 股治理公告。")
+        return StepOutput(
+            text=(
+                "A-share ownership and governance snapshot. "
+                f"{governance.inspected_count} public filings checked and "
+                f"{len(governance.events)} governance disclosures selected."
+            ),
+            structured=governance,
+            warnings=warnings,
+        )
     insider_task = _fetch_optional_sec(deps, ticker, DataType.INSIDER_TRADES, days=90)
     holdings_task = _fetch_optional_sec(deps, ticker, DataType.INSTITUTIONAL_HOLDINGS)
     proxy_task = _fetch_optional_sec(deps, ticker, DataType.PROXY_STATEMENT)
@@ -577,14 +626,8 @@ async def _execute_ownership_governance_analysis(
     # "available": False means the provider returned an error payload.
     # Empty list/None after a successful fetch means no recent filings exist.
     #
-    # A 股短路返回 ``not_applicable``（SEC 体系不存在），必须与「抓取失败」区分
-    # 开：把 A 股标成 fetch_error 会让报告谎称数据源故障，而真相是这套披露
-    # 制度在 A 股根本不适用。
-    not_applicable = bool(insider.get("not_applicable"))
     if "insider_transactions" in analysis.degraded_sections:
-        if not_applicable:
-            analysis.degraded_reasons["insider_transactions"] = "not_applicable_a_share"
-        elif insider.get("available") is False:
+        if insider.get("available") is False:
             error_str = str(insider.get("error", "")).lower()
             if "identity" in error_str or "cik" in error_str or "not found" in error_str:
                 analysis.degraded_reasons["insider_transactions"] = "identity_missing"
@@ -594,14 +637,10 @@ async def _execute_ownership_governance_analysis(
             analysis.degraded_reasons["insider_transactions"] = "no_recent_filings"
 
     if "institutional_holdings" in analysis.degraded_sections:
-        analysis.degraded_reasons["institutional_holdings"] = (
-            "not_applicable_a_share" if not_applicable else "no_recent_filings"
-        )
+        analysis.degraded_reasons["institutional_holdings"] = "no_recent_filings"
 
     if "proxy_compensation" in analysis.degraded_sections:
-        if not_applicable:
-            analysis.degraded_reasons["proxy_compensation"] = "not_applicable_a_share"
-        elif proxy.get("available") is False:
+        if proxy.get("available") is False:
             analysis.degraded_reasons["proxy_compensation"] = "fetch_error"
         else:
             # Either no filing returned or fields parsed to None (garbage in).
@@ -614,11 +653,6 @@ async def _execute_ownership_governance_analysis(
     )
     if analysis.degraded_sections:
         narrative += f" Degraded sections: {', '.join(analysis.degraded_sections)}."
-    if not_applicable:
-        narrative += (
-            " A 股无 SEC 披露体系（Form 4 / 13F / DEF 14A / SC 13D / SOX-302 均不适用），"
-            "本章按「不适用」处理，非数据源故障。"
-        )
     return StepOutput(text=narrative, structured=analysis)
 
 
@@ -681,6 +715,8 @@ async def _execute_financial_modeling(
             "step but received: " + type(financial_data).__name__
         )
 
+    scenario = _kwargs.get("valuation_scenario")
+    overrides = scenario.model_dump(exclude_none=True) if isinstance(scenario, ValuationScenario) else {}
     # Prefer historical_metrics already built by execute_financial_data_step;
     # fall back to a fresh yfinance fetch when the pipeline ran in a mode that
     # skipped multi-year extraction.
@@ -738,7 +774,9 @@ async def _execute_financial_modeling(
     if is_bank(industry=financial_data.market.industry, sector=financial_data.market.sector):
         structured_context["historical_data"] = financial_data
         try:
-            ddm_seed_out = await _execute_ddm_seed(agent, deps, prompt, structured_context, ticker)
+            ddm_seed_out = await _execute_ddm_seed(
+                agent, deps, prompt, structured_context, ticker, valuation_scenario=scenario
+            )
             structured_context["ddm_params"] = ddm_seed_out.structured
             ddm_calc_out = await _execute_ddm_calc(agent, deps, prompt, structured_context, ticker)
             structured_context["ddm_calc"] = ddm_calc_out.structured
@@ -903,10 +941,15 @@ async def _execute_financial_modeling(
         sector=financial_data.market.sector,
         ticker=ticker,
     )
-    dcf_inputs = seed_dcf_inputs(
-        financial_data, historical, forward_growth=forward_growth, cyclical=cyclical
-    )
+    async def trailing_band():
+        if financial_data.provenance and financial_data.provenance.period_basis != "ttm":
+            return None
+        return await fetch_reverse_multiple_band(ticker, "ev_ebitda", deps.data_layer)
+
     try:
+        dcf_inputs = seed_dcf_inputs(
+            financial_data, historical, forward_growth=forward_growth, cyclical=cyclical, **overrides
+        )
         dcf_result = calculate_dcf(dcf_inputs)
     except (ValueError, ArithmeticError) as e:
         # The DCF is not applicable when the Gordon terminal value is undefined
@@ -924,7 +967,7 @@ async def _execute_financial_modeling(
         if current_price > 0:
             from finrobot.engine.pipelines._helpers import build_valuation_synthesis
 
-            ev_band = await fetch_reverse_multiple_band(ticker, "ev_ebitda", deps.data_layer)
+            ev_band = await trailing_band()
             vs = build_valuation_synthesis(
                 structured_context,
                 current_price,
@@ -1101,7 +1144,7 @@ async def _execute_financial_modeling(
         # band=None, so the football field lost a whole real method and the
         # synthesis ran on fewer corroborating methods (lower confidence). Every
         # input is a reported figure; net debt stays None≠0-gated downstream.
-        ev_band = await fetch_reverse_multiple_band(ticker, "ev_ebitda", deps.data_layer)
+        ev_band = await trailing_band()
         vs = build_valuation_synthesis(
             structured_context,
             current_price,

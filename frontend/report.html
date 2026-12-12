@@ -1,75 +1,32 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-workspace-report>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>研究报告 · A 股 AI 研报平台</title>
-  <link rel="stylesheet" href="/workspace-assets/workspace.css">
-  <script type="module" src="/workspace-assets/report.js"></script>
+  <title>研究报告 · A 股 AI 研报</title>
+  <link rel="stylesheet" href="/assets/index-_aUZ_Db9.css?v=3">
+  <link rel="stylesheet" href="/workspace-assets/workspace.css?v=3">
+  <link rel="stylesheet" href="/workspace-assets/report-theme.css?v=7">
+  <link rel="stylesheet" href="/workspace-assets/report-layout.css?v=4">
+  <link rel="stylesheet" href="/workspace-assets/design.css?v=1">
+  <script type="module" src="/assets/index-FEqZq3m-.js?v=workspace-report-19"></script>
 </head>
 <body>
-  <header class="topbar">
+  <header class="topbar workspace-report-header">
     <div class="top-inner">
-      <a class="brand" href="/workspace"><span class="mark" aria-hidden="true">研</span> A 股 AI 研报平台</a>
-      <a class="button secondary" href="/workspace">返回工作台</a>
+      <a class="brand" href="/workspace"><span class="mark" aria-hidden="true"></span>A 股 AI 研报</a>
+      <nav class="report-actions" aria-label="报告操作">
+        <button type="button" id="copy-summary" hidden>复制摘要</button>
+        <a id="compare-report" hidden>加入对比</a>
+        <button type="button" id="print-report" hidden>打印 / PDF</button>
+        <a class="button secondary" href="/workspace">返回工作台</a>
+      </nav>
     </div>
   </header>
-  <main class="layout report-layout">
-    <p id="report-load" class="message" role="status">正在读取已保存的报告…</p>
-    <div id="report" hidden>
-      <div class="hero">
-        <span id="report-status" class="status" data-tone="neutral"></span>
-        <h1 id="report-title"></h1>
-        <div class="report-meta" id="report-meta"></div>
-        <a id="original-report" class="button secondary" hidden>打开原报告详情与导出</a>
-      </div>
-      <section class="panel" id="coverage-warnings" hidden>
-        <h2>数据与估值说明</h2>
-        <ul id="report-warnings" class="warnings"></ul>
-      </section>
-      <section class="panel wide" id="report-announcements" hidden>
-        <h2>新闻与公告</h2>
-        <p id="report-news-coverage" class="help" hidden></p>
-        <h3 id="report-catalyst-heading" hidden>筛出的催化事件</h3>
-        <ul id="catalyst-list" hidden></ul>
-        <h3 id="report-news-heading" hidden>近期新闻</h3>
-        <ul id="news-list" hidden></ul>
-        <p id="report-announcement-note" class="help" hidden>本次取得的交易所公告，点击标题可查看来源。</p>
-        <ul id="announcement-list"></ul>
-      </section>
-      <section class="panel wide" id="report-peers" hidden>
-        <h2 id="report-peers-heading">可比公司</h2>
-        <p id="report-peers-note" class="help" hidden></p>
-        <div class="table-scroll">
-          <table>
-            <thead><tr><th>公司</th><th>股票代码</th><th>市盈率</th><th id="peer-ev-heading">EV / EBITDA</th></tr></thead>
-            <tbody id="peer-rows"></tbody>
-          </table>
-        </div>
-      </section>
-      <section class="panel wide" id="report-consensus" hidden>
-        <h2>机构 EPS 一致预期</h2>
-        <p id="report-consensus-source" class="help" hidden></p>
-        <p id="report-consensus-note" class="help"></p>
-        <div id="report-consensus-table" class="table-scroll" hidden>
-          <table>
-            <thead><tr><th>财年</th><th>预测每股收益（人民币元）</th><th>机构数</th></tr></thead>
-            <tbody id="consensus-rows"></tbody>
-          </table>
-        </div>
-      </section>
-      <section class="panel wide" id="report-focus" hidden>
-        <h2>本次关注问题</h2>
-        <dl id="requirements"></dl>
-        <div id="findings"></div>
-      </section>
-      <section class="panel wide report-reading" aria-labelledby="report-body-heading">
-        <h2 id="report-body-heading">标准研报</h2>
-        <article id="report-body" class="report-format"></article>
-      </section>
-    </div>
-  </main>
-  <footer>分析结果仅供参考，不构成投资建议。</footer>
+  <div id="main-scroll" class="workspace-report-scroll" aria-label="研究报告">
+    <div id="root"></div>
+  </div>
+
 </body>
 </html>

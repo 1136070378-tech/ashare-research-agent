@@ -202,7 +202,7 @@ def _build_from_yearly(
     oi_list: list[float] = []
     operating_margin_list: list[float | None] = []
     ni_list: list[float] = []
-    eps_list: list[float] = []
+    eps_list: list[float | None] = []
     sga_list: list[float] = []
     sga_ratio_list: list[float | None] = []
     ocf_list: list[float] = []
@@ -212,6 +212,8 @@ def _build_from_yearly(
     capex_list: list[float] = []
     nwc_change_list: list[float] = []
     equity_list: list[float | None] = []
+    missing_amounts: list[list[str]] = []
+    roe: list[float | None] = []
 
     for _fy_str, year, data in rows:
         # Raw (None when the provider omitted the row) drives the margins below
@@ -227,17 +229,23 @@ def _build_from_yearly(
         ebitda = raw_ebitda or 0.0
         oi = raw_oi or 0.0
         ni = (_safe_float(data.get("net_income")) or 0.0) * fx_rate
-        eps = (_safe_float(data.get("eps")) or 0.0) * fx_rate
+        eps = _fx(_safe_float(data.get("eps")), fx_rate)
         sga = raw_sga or 0.0
 
         rev_positive = rev > 0
+        missing_amounts.append([k for k in (
+            "revenue", "operating_income", "net_income", "operating_cash_flow", "capital_expenditure"
+        ) if _safe_float(data.get(k)) is None])
+        roe.append(_safe_float(data.get("return_on_equity")))
         years_list.append(year)
         revenue_list.append(rev)
         # cogs / gross_profit propagate None when the provider omits gross_profit
         # (no-COGS businesses like banks) — never fabricate cogs = revenue − 0,
         # which would render a bank's COGS as its full revenue.
         gp_list.append(raw_gp)
-        gross_margin_list.append(raw_gp / rev if (raw_gp is not None and rev_positive) else None)
+        gross_margin_list.append(
+            raw_gp / rev if raw_gp is not None and rev_positive else _safe_float(data.get("gross_margin"))
+        )
         cogs_list.append(rev - raw_gp if raw_gp is not None else None)
         ebitda_list.append(ebitda)
         ebitda_margin_list.append(
@@ -305,6 +313,7 @@ def _build_from_yearly(
         operating_margin=operating_margin_list,
         net_income=ni_list,
         eps=eps_list,
+        eps_data_available=any(eps is not None for eps in eps_list),
         pe_ratio=pe_list,
         cagr_revenue=cagr,
         ticker=ticker,
@@ -316,6 +325,8 @@ def _build_from_yearly(
         capital_expenditure=capex_list,
         change_in_working_capital=nwc_change_list,
         shareholders_equity=equity_list,
+        missing_amounts=missing_amounts,
+        return_on_equity=roe,
     )
 
 

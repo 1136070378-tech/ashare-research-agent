@@ -11,9 +11,9 @@ export const stages = {
   thesis: "投资逻辑与风险归纳", report: "标准研报整理", focused_research: "基于已取得数据回答关注问题",
 };
 
-export async function api(path, {method = "GET", data, headers} = {}) {
+export async function api(path, {method = "GET", data, headers, signal} = {}) {
   const response = await fetch(path, {
-    method, credentials: "same-origin", cache: "no-store",
+    method, signal, credentials: "same-origin", cache: "no-store",
     headers: {...(data === undefined ? {} : {"Content-Type": "application/json"}), ...headers},
     body: data === undefined ? undefined : JSON.stringify(data),
   });

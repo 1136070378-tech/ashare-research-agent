@@ -10,14 +10,16 @@ import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
 from uvicorn import Server
 
+from frontend.comparison import CompareRequest, compare
 from finrobot.artifact.models import Artifact
 from finrobot.engine.data.interface import ProviderError
 from finrobot.engine.data.providers.eastmoney_provider import (
@@ -79,7 +81,14 @@ async def workspace() -> FileResponse:
 
 @router.get("/workspace/report", include_in_schema=False)
 async def report() -> FileResponse:
+    # Old bookmarks with ?view=full resolve to the same interactive document.
     return FileResponse(DIRECTORY / "report.html")
+
+
+@router.get("/stocks/{ticker}/runs/{artifact_id}", include_in_schema=False)
+async def old_report(ticker: str, artifact_id: str) -> RedirectResponse:
+    query = urlencode({"id": artifact_id})
+    return RedirectResponse(f"/workspace/report?{query}")
 
 
 @router.post("/api/local/session", include_in_schema=False)
@@ -117,6 +126,11 @@ def _security(ticker: str) -> dict:
     if info is None or not info["code"].isascii():
         raise HTTPException(status_code=400, detail="请输入六位股票代码，可带 .SH、.SS、.SZ 或 .BJ 后缀。")
     return info
+
+
+@router.post("/api/local/compare")
+async def compare_stocks(request: Request, body: CompareRequest) -> dict:
+    return await compare(body, request.app.state.artifact_store)
 
 
 @router.get("/api/local/security")

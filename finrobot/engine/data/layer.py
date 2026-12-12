@@ -782,6 +782,11 @@ class DataLayer:
         # provider.fetch below, so any future payload-varying arg lands here too.
         kwarg_suffix = "".join(f":{k}={v}" for k, v in sorted(kwargs.items()))
         cache_key = f"{ticker}:historical:{data_type.value}:{years}{kwarg_suffix}"
+        if data_type == DataType.FINANCIALS:
+            from finrobot.engine.data.providers.eastmoney_provider import parse_a_share
+
+            if parse_a_share(ticker) is not None:
+                cache_key += ":annual-eps"
         cached = await self._cache.get(DataType.HISTORICAL, cache_key)
         if cached is not None and not cached.is_stale:
             return self._split_yearly(cached.data)

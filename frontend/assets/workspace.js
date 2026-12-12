@@ -1,7 +1,9 @@
 import {
   activeStatus, api, authenticate, badge, byId, displayTime, element, labelRun, message,
   isAShareReport, modelId, reportUrl, runWarnings, stageReason, stages, warningList,
-} from "./shared.js";
+} from "./shared.js?v=2";
+
+import {comparison} from "./compare.js?v=1";
 
 const state = {
   settings: null, health: null, security: null, run: null, stageMap: new Map(), source: null,
@@ -17,13 +19,34 @@ const researchOptions = byId("research-options");
 const modelPreset = byId("model-preset");
 
 function showView(view) {
-  for (const name of ["research", "history"]) {
+  for (const name of ["research", "compare", "history"]) {
     const current = name === view;
     byId(`${name}-view`).hidden = !current;
     const nav = byId(`nav-${name}`);
     if (current) nav.setAttribute("aria-current", "page");
     else nav.removeAttribute("aria-current");
   }
+}
+
+const compare = comparison(() => showView("compare"));
+function openCompare() {
+  showView("compare");
+  byId("compare-query").focus();
+}
+byId("nav-compare").addEventListener("click", openCompare);
+byId("quick-compare").addEventListener("click", openCompare);
+byId("question-options").addEventListener("toggle", (event) => {
+  byId("question-presets").hidden = !event.target.open;
+});
+for (const preset of document.querySelectorAll("[data-ask]")) {
+  preset.addEventListener("click", () => {
+    const input = byId("question");
+    if (!input.value.includes(preset.dataset.ask)) {
+      input.value = [input.value.trim(), preset.dataset.ask].filter(Boolean).join("\n").slice(0, input.maxLength);
+    }
+    updateResearchOptions();
+    input.focus();
+  });
 }
 
 function openSettings() {
@@ -41,9 +64,22 @@ byId("nav-history").addEventListener("click", () => {
 byId("open-settings").addEventListener("click", openSettings);
 byId("configure-model").addEventListener("click", openSettings);
 
+const rates = [...document.querySelectorAll("[data-rate]")];
+function valuationScenario() {
+  const custom = rates.filter(input => input.value !== "");
+  if (!custom.length) return undefined;
+  return Object.fromEntries(custom.map(input => [input.dataset.rate, Number((Number(input.value) / 100).toFixed(6))]));
+}
+for (const input of rates) {
+  input.addEventListener("invalid", () => {
+    researchOptions.open = true;
+    byId("scenario").open = true;
+  });
+}
+
 function updateResearchOptions() {
   const count = document.querySelectorAll(".focus input:checked").length;
-  const customized = count || byId("language").value !== "zh" || byId("detail").value !== "standard";
+  const customized = count || valuationScenario() || byId("language").value !== "zh" || byId("detail").value !== "standard";
   byId("focus-label").textContent = count ? `研究重点（${count}）` : "研究重点";
   byId("options-changed").hidden = !customized;
   const hasQuestion = Boolean(byId("question").value.trim());
@@ -261,44 +297,160 @@ byId("test-model").addEventListener("click", async () => {
   }
 });
 
-byId("ticker").addEventListener("input", () => {
+const tickerInput = byId("ticker");
+const suggestionList = byId("stock-suggestions");
+const searchFeedback = byId("stock-search-message");
+const stockCode = /^(?:(?:SH|SS|SZ|BJ)\.)?[0-9]{6}(?:\.(?:SH|SS|SZ|BJ))?$|^(?:SH|SS|SZ|BJ)[0-9]{6}$/i;
+let suggestions = [];
+let activeSuggestion = -1;
+let suggestionTimer;
+let searchRequest;
+let lookupRequest;
+
+function closeSuggestions() {
+  clearTimeout(suggestionTimer);
+  searchRequest?.abort();
+  searchRequest = null;
+  suggestions = [];
+  activeSuggestion = -1;
+  suggestionList.replaceChildren();
+  suggestionList.hidden = true;
+  tickerInput.setAttribute("aria-expanded", "false");
+  tickerInput.removeAttribute("aria-activedescendant");
+  message(searchFeedback, "");
+}
+
+function selectSuggestion(index) {
+  const stock = suggestions[index];
+  if (!stock) return;
+  tickerInput.value = stock.symbol;
+  closeSuggestions();
+  tickerInput.focus();
+  if (!byId("lookup").disabled) lookup();
+}
+
+function highlightSuggestion(index) {
+  activeSuggestion = index;
+  [...suggestionList.children].forEach((option, i) => {
+    option.setAttribute("aria-selected", String(i === index));
+  });
+  const option = suggestionList.children[index];
+  tickerInput.setAttribute("aria-activedescendant", option.id);
+  option.scrollIntoView({block: "nearest"});
+}
+
+function queueSuggestions(delay = 280) {
+  closeSuggestions();
+  const query = tickerInput.value.trim();
+  if (query.length < 2 && !/\p{Script=Han}/u.test(query)) return;
+
+  suggestionTimer = setTimeout(async () => {
+    const request = new AbortController();
+    searchRequest = request;
+    message(searchFeedback, "正在搜索 A 股…");
+    try {
+      const searchUrl = "/api/search/symbols?market=ashare&q=" + encodeURIComponent(query);
+      const result = await api(searchUrl, {signal: request.signal});
+      if (request.signal.aborted) return;
+      suggestions = result.results;
+      const options = suggestions.map((stock, index) => {
+        const option = element("li");
+        option.id = "stock-option-" + index;
+        option.setAttribute("role", "option");
+        option.setAttribute("aria-selected", "false");
+        option.append(element("span", stock.name), element("span", stock.symbol, "stock-code"));
+        option.addEventListener("click", () => selectSuggestion(index));
+        return option;
+      });
+      suggestionList.replaceChildren(...options);
+      suggestionList.hidden = !options.length;
+      tickerInput.setAttribute("aria-expanded", String(Boolean(options.length)));
+      message(searchFeedback, options.length || stockCode.test(query)
+        ? "" : "没有找到匹配的 A 股，请试试其他名称或代码。");
+    } catch {
+      if (!request.signal.aborted) message(searchFeedback, "暂时无法搜索股票，可输入代码直接验证。", "error");
+    } finally {
+      if (searchRequest === request) searchRequest = null;
+    }
+  }, delay);
+}
+
+suggestionList.addEventListener("mousedown", (event) => event.preventDefault());
+tickerInput.addEventListener("blur", closeSuggestions);
+tickerInput.addEventListener("compositionstart", closeSuggestions);
+tickerInput.addEventListener("compositionend", () => queueSuggestions());
+tickerInput.addEventListener("input", (event) => {
+  lookupRequest?.abort();
+  lookupRequest = null;
+  state.lookupBusy = false;
   state.security = null;
   state.rerun = null;
   message(byId("rerun-note"), "");
   message(byId("security"), "");
   updateControls();
+  if (!event.isComposing) queueSuggestions();
 });
-byId("ticker").addEventListener("keydown", (event) => {
+tickerInput.addEventListener("keydown", (event) => {
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === "Escape") {
+    if (!suggestionList.hidden) event.preventDefault();
+    closeSuggestions();
+    return;
+  }
+  if (suggestions.length && ["ArrowDown", "ArrowUp"].includes(event.key)) {
+    event.preventDefault();
+    let next = activeSuggestion + (event.key === "ArrowDown" ? 1 : -1);
+    if (activeSuggestion < 0 && event.key === "ArrowUp") next = suggestions.length - 1;
+    highlightSuggestion((next + suggestions.length) % suggestions.length);
+    return;
+  }
   if (event.key === "Enter" && !state.security) {
     event.preventDefault();
-    if (!byId("lookup").disabled) lookup();
+    if (activeSuggestion >= 0) selectSuggestion(activeSuggestion);
+    else if (!byId("lookup").disabled) lookup();
   }
 });
 
 async function lookup() {
-  const input = byId("ticker");
-  const ticker = input.value.trim();
+  const ticker = tickerInput.value.trim();
   if (!ticker) {
-    message(byId("security"), "请输入股票代码。", "error");
-    input.focus();
+    message(byId("security"), "请输入股票名称或代码。", "error");
+    tickerInput.focus();
     return;
   }
+  if (!stockCode.test(ticker)) {
+    tickerInput.focus();
+    if (suggestions.length === 1) selectSuggestion(0);
+    else if (suggestions.length) highlightSuggestion(0);
+    else queueSuggestions(0);
+    return;
+  }
+  closeSuggestions();
+  lookupRequest?.abort();
+  const request = new AbortController();
+  lookupRequest = request;
   state.security = null;
   state.lookupBusy = true;
   message(byId("security"), "正在查询东方财富…");
   updateControls();
   try {
-    const company = await api(`/api/local/security?ticker=${encodeURIComponent(ticker)}`);
-    if (input.value.trim() !== ticker) return;
+    const lookupUrl = "/api/local/security?ticker=" + encodeURIComponent(ticker);
+    const company = await api(lookupUrl, {signal: request.signal});
+    if (request.signal.aborted || tickerInput.value.trim() !== ticker) return;
     state.security = company;
-    input.value = company.ticker;
+    tickerInput.value = company.ticker;
     const exchange = {SSE: "上交所", SZSE: "深交所", BSE: "北交所"}[company.exchange];
-    message(byId("security"), `✓ ${company.company} · ${exchange || company.exchange}已核验`, "ok");
+    message(byId("security"), "✓ " + company.company + " · " + (exchange || company.exchange) + "已核验", "ok");
   } catch (error) {
-    if (input.value.trim() === ticker) message(byId("security"), error.message, "error");
+    if (!request.signal.aborted && tickerInput.value.trim() === ticker) {
+      message(byId("security"), error.message, "error");
+    }
   } finally {
-    state.lookupBusy = false;
-    updateControls();
+    if (lookupRequest === request) {
+      lookupRequest = null;
+      state.lookupBusy = false;
+      updateControls();
+    }
   }
 }
 
@@ -318,6 +470,7 @@ byId("research-form").addEventListener("submit", async (event) => {
       expected_model: expected,
       ...(state.rerun?.artifact ? {source_artifact_id: state.rerun.artifact} : {}),
       ...(!state.rerun?.pipeline || state.rerun.pipeline === "research" ? {research_requirements: {
+        valuation: valuationScenario(),
         detail: byId("detail").value,
         focus: [...document.querySelectorAll(".focus input:checked")].map(({value}) => value),
         question: byId("question").value.trim(),
@@ -501,6 +654,11 @@ function rerun(row) {
   byId("language").value = row.language || "zh";
   byId("detail").value = row.requirements?.detail || "standard";
   byId("question").value = row.requirements?.question || "";
+  for (const input of rates) {
+    const rate = row.requirements?.valuation?.[input.dataset.rate];
+    input.value = Number.isFinite(rate) ? (100 * rate).toFixed(2) : "";
+  }
+  byId("scenario").open = Boolean(valuationScenario());
   byId("question-options").open = Boolean(byId("question").value);
   researchOptions.open = false;
   for (const checkbox of document.querySelectorAll(".focus input")) {
@@ -586,6 +744,12 @@ function historyRow(row, legacy = false) {
     const link = element("a", "打开报告");
     link.href = legacy ? "/workspace/report?legacy=1" : reportUrl(row.artifact);
     actions.append(link);
+    if (!legacy && isAShareReport(row.ticker) && row.pipeline === "research") {
+      const add = element("button", "加入对比", "button quiet");
+      add.type = "button";
+      add.addEventListener("click", () => compare.addReport(row));
+      actions.append(add);
+    }
   }
   if (!legacy && row.ticker && (row.pipeline === "research" || row.id)) {
     const repeat = element("button", "重用设置", "button quiet");
@@ -627,6 +791,7 @@ function historyRecords(data) {
 }
 
 function renderRecent(rows) {
+  compare.suggest(rows);
   const records = new Map();
   for (const row of rows) {
     if (isAShareReport(row.ticker) && !records.has(row.ticker)) records.set(row.ticker, row);
@@ -771,6 +936,12 @@ async function start() {
     showSettings(settings);
     await refreshStatus();
     byId("workspace-content").hidden = false;
+    const params = new URLSearchParams(location.search);
+    if (params.get("view") === "compare") {
+      openCompare();
+      const ticker = params.get("ticker");
+      if (isAShareReport(ticker) && params.get("id")) compare.addReport({ticker, artifact: params.get("id")});
+    } else if (params.get("view") === "history") showView("history");
     if (settings.startup_error) message(modelFeedback, "已有模型配置无法加载，请检查服务商与模型 ID 后重新保存。", "warn");
     loadHistory();
     setInterval(() => refreshStatus().catch(showDisconnect), 2500);
