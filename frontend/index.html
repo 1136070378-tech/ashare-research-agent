@@ -5,14 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <title>A 股 AI 研报平台</title>
-  <link rel="stylesheet" href="/workspace-assets/workspace.css?v=2">
-  <script type="module" src="/workspace-assets/workspace.js?v=2"></script>
+  <link rel="stylesheet" href="/workspace-assets/workspace.css?v=3">
+  <link rel="stylesheet" href="/workspace-assets/design.css?v=1">
+  <script type="module" src="/workspace-assets/workspace.js?v=3"></script>
 </head>
 <body class="workspace">
   <aside class="sidebar" aria-label="工作台导航">
     <a class="brand" href="/workspace"><span class="mark" aria-hidden="true"></span>A 股 AI 研报</a>
     <nav aria-label="研究">
       <button id="nav-research" type="button" aria-current="page" aria-controls="research-view">新建研究</button>
+      <button id="nav-compare" type="button" aria-controls="compare-view">多股对比</button>
       <button id="nav-history" type="button" aria-controls="history-view">研究历史</button>
     </nav>
     <section id="sidebar-recent" class="sidebar-recent" aria-labelledby="recent-heading" hidden>
@@ -32,8 +34,9 @@
       <div id="workspace-content" hidden>
         <section id="research-view" class="research-view" aria-labelledby="research-title">
           <div class="research-intro">
-            <h1 id="research-title" tabindex="-1">研究一只股票</h1>
-            <p>搜索股票名称或代码，生成个股研究报告</p>
+            <div class="kicker">个股研究</div>
+            <h1 id="research-title" tabindex="-1">今天想研究哪家公司？</h1>
+            <p>从财务表现、行业竞争和估值假设入手，生成一份有数据依据的研报。</p>
           </div>
 
           <form id="research-form" class="composer">
@@ -60,6 +63,11 @@
               <textarea id="question" rows="2" maxlength="1500" placeholder="例如，重点看看现金流与估值安全边际"></textarea>
             </details>
 
+            <div id="question-presets" class="chips" hidden>
+              <button type="button" data-ask="结合近三年的经营现金流和利润变化，分析盈利质量。">利润质量</button>
+              <button type="button" data-ask="分析不同估值方法的差异，说明对结果影响最大的假设。">估值分歧</button>
+              <button type="button" data-ask="结合可用的同行数据，分析公司盈利能力和竞争风险。">同行竞争</button>
+            </div>
             <div class="composer-actions">
               <details class="research-options" id="research-options">
                 <summary class="composer-control" id="research-options-toggle">
@@ -86,6 +94,13 @@
                       <label><input type="checkbox" value="competition">行业竞争</label>
                     </div>
                   </fieldset>
+                  <details id="scenario">
+                    <summary>估值假设（选填）</summary>
+                    <p class="help">按百分数输入。留空采用下方情景值，非实时利率，仅作用于本次研究。</p>
+                    <label>无风险利率（%）<input data-rate="risk_free_rate" type="number" min="0" max="15" step="0.01" placeholder="2.00"></label>
+                    <label>股权风险溢价（%）<input data-rate="equity_risk_premium" type="number" min="0" max="15" step="0.01" placeholder="5.50"></label>
+                    <label>永续增长率（%）<input data-rate="terminal_growth_rate" type="number" min="0" max="5" step="0.01" placeholder="2.00"></label>
+                  </details>
                 </div>
               </details>
               <button id="submit-run" class="button primary" type="submit" disabled>开始分析</button>
@@ -98,6 +113,7 @@
             <p id="research-message" class="message" role="status" hidden></p>
           </form>
 
+          <div class="compare-hint">想同时研究多家公司？ <button type="button" id="quick-compare" class="text-action">对比 2–5 只股票 →</button></div>
           <section class="panel wide" id="execution" aria-labelledby="execution-title" hidden>
             <div class="panel-head">
               <h2 id="execution-title" tabindex="-1">任务进度</h2>
@@ -117,7 +133,32 @@
           </section>
         </section>
 
+        <section class="history-view" id="compare-view" aria-labelledby="compare-title" hidden>
+          <div class="kicker">横向研究</div>
+          <div class="panel-head">
+            <h1 id="compare-title" tabindex="-1">多股对比</h1>
+            <button id="compare-reset" class="button quiet" type="button">清空选择</button>
+          </div>
+          <p class="intro-note">选择 2–5 家公司，按共同财年比较。直接查询东方财富，或选用已保存的报告。无需调用大模型。</p>
+          <div class="panel selection">
+            <form class="stock-search" id="compare-form">
+              <div class="stock-entry">
+                <input id="compare-query" aria-label="搜索要对比的股票" placeholder="股票名称、代码，支持粘贴多个代码" autocomplete="off" maxlength="100">
+                <button class="button secondary" type="submit">添加</button>
+              </div>
+              <ul id="compare-matches" class="stock-suggestions" hidden></ul>
+            </form>
+            <div id="compare-saved" class="chips"></div>
+            <div class="chips selected" id="compare-picked"></div>
+            <div class="panel-head">
+              <p class="message" role="status" id="compare-message"></p>
+              <button type="button" id="compare-start" class="button primary" disabled>开始对比</button>
+            </div>
+          </div>
+          <div id="compare-output" aria-live="polite"></div>
+        </section>
         <section class="history-view" id="history-view" aria-labelledby="history-title" hidden>
+          <div class="kicker">研究档案</div>
           <div class="panel-head">
             <h1 id="history-title" tabindex="-1">研究历史</h1>
             <form id="history-filter" class="inline">

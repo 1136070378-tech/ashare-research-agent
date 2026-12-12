@@ -342,6 +342,10 @@ class NormalizedFinancials(BaseModel):
     shares_outstanding: float | None = None
     current_price: float | None = None
     pe_ratio: float | None = None
+    # Keep the original exchange-date observations separate from repriced multiples.
+    quote_date: str | None = None
+    quote_pe_ttm: float | None = None
+    quote_pb_mrq: float | None = None
     pe_ttm_lag_quarters: int | None = None  # >0 → UI annotates "TTM 截至 X，落后 N 季"
     total_debt: float | None = None
     total_cash: float | None = None

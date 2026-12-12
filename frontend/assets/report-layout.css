@@ -32,3 +32,81 @@ html[data-workspace-report] body {
   .workspace-report-scroll .report-doc > div > aside { position: static !important; max-height: none !important; }
   .workspace-report-scroll [data-testid="report-toolbar"] { margin-inline: -16px !important; padding-inline: 16px !important; }
 }
+
+.workspace-report-header .top-inner { padding-block:10px }
+.report-actions { display:flex;align-items:center;flex-wrap:wrap;gap:18px }
+.report-actions > :not(.button) { background:transparent;cursor:pointer;border:0;color:var(--secondary);font-size:14px;padding:5px 0;text-decoration:none }
+.report-actions > :not(.button):hover { text-decoration:underline;text-underline-offset:4px }
+.workspace-report-scroll .report-doc > div { gap:18px 30px!important;grid-template-columns:220px minmax(0,1fr)!important }
+.workspace-report-scroll .report-doc > div > div:last-child {
+  border:1px solid var(--border-soft);border-radius:20px;background:white;
+  padding:clamp(20px,3vw,42px)!important;box-shadow:0 8px 36px #264a8408;
+}
+.workspace-report-scroll .report-doc main { padding:0 0 26px!important }
+.workspace-report-scroll [data-testid="report-left-rail"] { top:72px!important;padding-top:0!important;max-height:calc(100dvh - 155px)!important }
+.workspace-report-scroll [data-testid="report-left-rail"] nav a { border-radius:8px;padding:8px 10px!important;font-size:14px!important }
+.workspace-report-scroll [data-testid="report-left-rail"] nav a:hover { background:#eaf1fd }
+.workspace-report-scroll [data-testid="report-left-rail"] nav a[data-active=true] { color:var(--secondary)!important;background:#e5eeff;font-weight:580 }
+.workspace-report-scroll [data-testid="report-left-rail"] button { font-size:13px!important;letter-spacing:0!important }
+.workspace-report-scroll [data-testid="report-toolbar"] { gap:10px!important }
+.workspace-report-scroll [data-testid="report-toolbar"] button { font-size:13px!important;border-radius:8px!important }
+.workspace-report-scroll [data-testid="report-audit-banner"] { font-size:13px!important;line-height:1.7;margin-bottom:20px!important }
+.workspace-report-scroll .report-ev-note {
+  margin-top:16px;scroll-margin-top:90px;color:var(--text-muted);font-size:13px;line-height:1.8;
+}
+.report-ev-note strong { font-weight:600;color:var(--text-secondary);margin-right:6px }
+/* Version history is an optional action at the end of the cover. */
+.workspace-report-scroll .report-versions {
+  display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 16px;
+  margin-top:14px;color:var(--text-muted);font-size:13px;line-height:1.6;
+}
+.report-versions button {
+  display:inline-flex;align-items:center;gap:8px;font:inherit;font-weight:500;
+  color:var(--secondary);background:none;border:0;padding:5px 0;cursor:pointer;
+}
+.report-versions button::after {
+  content:"";width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;
+  transform:translateY(-2px) rotate(45deg);
+}
+.report-versions button:hover { text-decoration:underline;text-underline-offset:3px }
+.workspace-report-scroll .version-diff-card {
+  margin:18px 0 0;background:none;border:0;border-radius:0;box-shadow:none;
+}
+.workspace-report-scroll .version-diff-card::before,
+.workspace-report-scroll .version-diff-card::after { content:none }
+.workspace-report-scroll .version-diff-card__header { padding:10px 0;gap:8px 12px;background:none }
+.workspace-report-scroll .version-diff-card__select { min-width:0;max-width:100% }
+.workspace-report-scroll .version-diff-card__body { padding:16px 0 0;overflow-x:auto }
+@media (max-width:1020px) {
+  .workspace-report-scroll .report-doc > div { grid-template-columns:182px minmax(0,1fr)!important;gap:16px!important;padding-inline:14px!important }
+  .workspace-report-scroll [data-testid="report-toolbar"] { margin-inline:-14px!important;padding-inline:14px!important }
+}
+@media (max-width:850px) {
+  .workspace-report-scroll .report-doc > div { grid-template-columns:minmax(0,1fr)!important;padding-inline:10px!important;gap:10px!important }
+  .workspace-report-scroll [data-testid="report-left-rail"] { position:static!important;max-height:none!important }
+  .workspace-report-scroll [data-testid="report-left-rail"] > div:first-child { display:none }
+  .workspace-report-scroll [data-testid="report-left-rail"] > div:nth-child(2) { margin-bottom:4px!important }
+  .workspace-report-scroll [data-testid="report-left-rail"] nav { display:flex;overflow:auto;white-space:nowrap }
+  .workspace-report-scroll [data-testid="report-toolbar"] { margin-inline:-10px!important;padding-inline:10px!important }
+  .workspace-report-scroll .report-doc > div > div:last-child { padding:20px 16px!important;border-radius:14px }
+  .workspace-report-header .top-inner { padding:10px 14px;flex-wrap:wrap }
+  .report-actions { gap:12px }
+  #root [data-testid^="chapter-"] { scroll-margin-top:125px!important }
+}
+@media (max-width:600px) {
+  .workspace-report-header .brand { display:none }
+  .report-actions { width:100%;gap:6px;justify-content:space-between }
+  .report-actions > :not(.button),.report-actions .button { font-size:12px }
+  .report-actions .button { padding:5px 8px;min-height:30px }
+  #root [data-testid^="chapter-"] div[style*="grid-template-columns"]:not(.recharts-wrapper) { grid-template-columns:minmax(0,1fr)!important }
+  #root [data-testid^="chapter-"] { overflow-x:auto }
+  #root [data-testid="report-toolbar"] { gap:6px!important }
+  #root [data-testid="report-snapshot-quote"] { flex-wrap:wrap }
+}
+@media print {
+  html[data-workspace-report] body,html[data-workspace-report],#main-scroll,#root,.report-doc { display:block!important;background:white!important;height:auto!important;overflow:visible!important;min-height:0!important }
+  .workspace-report-scroll [data-testid="version-diff-banner"],
+  .workspace-report-header,.report-doc > div > :first-child,[data-testid="report-left-rail"],.report-doc [data-testid="report-toolbar"] { display:none!important }
+  .workspace-report-scroll .report-doc > div,.workspace-report-scroll .report-doc > div > div:last-child { display:block!important;padding:0!important;border:0;box-shadow:none }
+  #root [data-testid^="chapter-"] { overflow:visible }
+}

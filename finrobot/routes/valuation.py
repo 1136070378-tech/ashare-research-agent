@@ -103,7 +103,7 @@ async def aggregate_for_ticker(ticker: str, request: Request) -> ValuationAggreg
         # forward provenance / logging bundle, but no longer the ev denominator): the ev
         # leg reads all inputs from one canonical snapshot, so no cross-currency mix and
         # the row shows for foreign issuers whose native forward EBITDA the guard abstained.
-        ttm_ebitda=fd.income.ebitda if fd else None,
+        ttm_ebitda=fd.income.ebitda if fd and (not fd.provenance or fd.provenance.period_basis == "ttm") else None,
         forward_fcf=forward.forward_fcf,
         forward_fiscal_period=forward.fiscal_period,
         forward_confidence=forward.confidence,

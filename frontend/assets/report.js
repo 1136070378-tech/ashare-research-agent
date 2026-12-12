@@ -1,9 +1,12 @@
+import {reportInsights} from "./report-insights.js?v=2";
+import {buildNarrative, installPrinting, placeSections, reportActions} from "./report-chapters.js?v=7";
+import {additionalSources} from "./report-content.js?v=1";
 import {displayTime, element, focusLabels, detailLabels, message, warningList} from "./shared.js?v=2";
 import {isAshareReport, renderAshareGovernance} from "./report-governance.js?v=1";
 
 const gapLabels = {
   cash_profit_periods_unavailable: "缺少同一财年、同一口径下可配对的经营现金流与净利润。",
-  valuation_withheld: "标准报告已暂缓给出目标估值，定制分析未引用该估值结果。",
+  valuation_withheld: "现有数据不足以支持目标估值。",
   growth_sensitivity_unavailable: "缺少可引用的增长率敏感性情景。",
   peer_data_unavailable: "本次报告缺少可用于同行比较的结构化数据。",
   no_verified_evidence: "现有报告中没有可引用的结构化证据。",
@@ -102,13 +105,13 @@ function renderMarkdown(parent, markdown) {
 
 function showFocus(byId, meta) {
   const requirements = meta.research_requirements;
-  if (!requirements) return;
+  if (!requirements || !(requirements.focus?.length || requirements.question || meta.focused_analysis)) return;
   byId("report-focus").hidden = false;
   const list = byId("requirements");
   for (const [name, value] of [
     ["语言与篇幅", `${meta.language === "en" ? "英文" : "中文"} · ${detailLabels[requirements.detail] || "标准"}`],
-    ["研究重点", requirements.focus.map((focus) => focusLabels[focus] || focus).join("、")],
-    ["补充问题", requirements.question],
+    ["研究重点", (requirements.focus || []).map((focus) => focusLabels[focus] || focus).join("、")],
+    ["研究要求原文", requirements.question],
   ]) {
     if (value) list.append(element("dt", name, "muted"), element("dd", value));
   }
@@ -164,6 +167,7 @@ const dateOnly = (stamp) => stamp ? String(stamp).slice(0, 10) : "";
 
 function showNewsAndAnnouncements(byId, snapshot, news, catalysts) {
   const events = catalysts?.events || [];
+  const extra = additionalSources(snapshot, news, catalysts);
   const reviewed = catalysts?.items_reviewed;
   const available = news?.items_available;
   if (Number.isInteger(reviewed)) {
@@ -173,21 +177,16 @@ function showNewsAndAnnouncements(byId, snapshot, news, catalysts) {
         ? `近 30 日检查 ${reviewed} 条有日期的新闻和公告，筛出 ${events.length} 个催化事件。`
         : "本次可用来源未返回近 30 日内有日期的新闻或公告。";
     message(byId("report-news-coverage"), coverage);
-    byId("report-announcements").hidden = false;
   }
-  const foundEvents = showSources(byId("catalyst-list"), events.map((item) => ({
-    title: item.headline, link: item.url, date: dateOnly(item.published),
-  })));
-  const foundNews = showSources(byId("news-list"), news?.records?.map((item) => ({
+  const foundNews = showSources(byId("news-list"), extra.news.map((item) => ({
     title: item.title, link: item.url, source: item.source, date: dateOnly(item.published),
   })));
-  const foundNotices = showSources(byId("announcement-list"), snapshot?.records?.map((item) => ({
+  const foundNotices = showSources(byId("announcement-list"), extra.announcements.map((item) => ({
     title: item.title, link: item.link, source: item.type, date: item.notice_date,
   })), "data.eastmoney.com");
-  byId("report-catalyst-heading").hidden = !foundEvents;
   byId("report-news-heading").hidden = !foundNews;
   byId("report-announcement-note").hidden = !foundNotices;
-  if (foundEvents || foundNews || foundNotices) byId("report-announcements").hidden = false;
+  if (foundNews || foundNotices || available > reviewed) byId("report-announcements").hidden = false;
 }
 
 function showPeers(byId, snapshot, candidates) {
@@ -240,7 +239,44 @@ function showConsensus(byId, snapshot) {
 
 
 export function renderReportSupplements(container, artifact) {
-  const content = document.getElementById("workspace-report-supplements").content.cloneNode(true);
+  const template = document.createElement("template");
+  template.innerHTML = `
+      <section class="panel wide" id="report-announcements" hidden>
+        <h2>其他新闻与公告来源</h2>
+        <p id="report-news-coverage" class="help" hidden></p>
+        <h3 id="report-news-heading" hidden>近期新闻</h3>
+        <ul id="news-list" hidden></ul>
+        <p id="report-announcement-note" class="help" hidden>本次取得的交易所公告，点击标题可查看来源。</p>
+        <ul id="announcement-list"></ul>
+      </section>
+      <section class="panel wide" id="report-peers" hidden>
+        <h2 id="report-peers-heading">候选同行</h2>
+        <p id="report-peers-note" class="help" hidden></p>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th>公司</th><th>股票代码</th><th>市盈率</th></tr></thead>
+            <tbody id="peer-rows"></tbody>
+          </table>
+        </div>
+      </section>
+      <section class="panel wide" id="report-consensus" hidden>
+        <h2>机构 EPS 一致预期</h2>
+        <p id="report-consensus-source" class="help" hidden></p>
+        <p id="report-consensus-note" class="help"></p>
+        <div id="report-consensus-table" class="table-scroll" hidden>
+          <table>
+            <thead><tr><th>财年</th><th>预测每股收益（人民币元）</th><th>机构数</th></tr></thead>
+            <tbody id="consensus-rows"></tbody>
+          </table>
+        </div>
+      </section>
+      <section class="panel wide" id="report-focus" hidden>
+        <h2>专题分析</h2>
+        <dl id="requirements"></dl>
+        <div id="findings"></div>
+      </section>
+  `;
+  const content = template.content;
   const byId = (id) => content.getElementById(id);
   const {meta, outputs} = artifact;
   const {structured} = outputs;
@@ -248,17 +284,77 @@ export function renderReportSupplements(container, artifact) {
   showNewsAndAnnouncements(byId, structured.market_announcements, structured.a_share_news, structured.catalyst_analysis);
   showPeers(byId, structured.peer_analysis, structured.a_share_peer_candidates);
   showConsensus(byId, structured.a_share_eps_consensus);
-  if (outputs.report_markdown) {
-    const body = byId("report-body");
+  const equity = isAshareReport(artifact) && artifact.type === "equity_research";
+  const chinese = equity && meta.language !== "en";
+  const markdown = outputs.report_markdown || outputs.summary_text;
+  const online = container.id === "workspace-report-notes";
+  const root = document.getElementById("root");
+  container.removeAttribute("data-annual");
+  container.removeAttribute("data-restricted");
+  let intro;
+  if (chinese) {
+    const sections = buildNarrative(content,artifact,renderMarkdown);
+    const financialText = sections.get("financial") || "";
+    const hasFinancialTable = /^\s*\|?.+\|.+\n\s*\|?\s*:?-{2,}/m.test(financialText);
+    const {cover, comparison, assumption, blocked, annualBasis} = reportInsights(artifact, {showAnnualTable: !hasFinancialTable});
+    intro = cover;
+    if (blocked) container.setAttribute("data-restricted","");
+    if (annualBasis) container.setAttribute("data-annual","");
+    function add(node, chapter, lead = false) {
+      if (!node || node.hidden || !node.childElementCount) return;
+      node.setAttribute("data-destination", chapter);
+      if (lead) node.setAttribute("data-lead","");
+      content.append(node);
+    }
+    add(cover, "cover", true);
+    add(byId("report-focus"), "thesis", true);
+    add(comparison, "financial");
+    add(assumption, "valuation", true);
+    add(byId("report-consensus"), "valuation");
+    add(byId("report-peers"), "competitive");
+    const announcements = byId("report-announcements");
+    if (!announcements.hidden) {
+      const records = element("details");
+      const heading = announcements.querySelector("h2");
+      records.append(element("summary",heading.textContent));
+      heading.remove();
+      records.append(announcements);
+      add(records,"news");
+    }
+  } else if (markdown) {
+    const transcript = element("details",undefined,"report-text");
+    const body = element("article", undefined, "report-format");
     body.lang = meta.language === "en" ? "en" : "zh-CN";
-    renderMarkdown(body, outputs.report_markdown);
-    byId("report-transcript").hidden = false;
+    renderMarkdown(body,markdown);
+    transcript.append(element("summary",meta.language === "en" ? "Research notes" : "分析正文"),body);
+    content.append(transcript);
   }
   container.replaceChildren(content);
+  if (online) {
+    if (equity) reportActions(artifact,intro);
+    if (chinese && root) placeSections(root,container);
+  }
+}
+
+if (document.documentElement.hasAttribute("data-workspace-report")) installPrinting();
+
+// The interactive export mounts asynchronously, without the local web service.
+function mountExport(place, printing) {
+  printing();
+  const root = document.getElementById("root");
+  const notes = document.querySelector(".report-export-notes");
+  const observer = new MutationObserver(attach);
+  function attach() {
+    if (!root.querySelector("#cover")) return;
+    observer.disconnect();
+    place(root,notes);
+  }
+  observer.observe(root,{childList:true, subtree:true});
+  attach();
 }
 
 export async function styleReportExport(html, artifact) {
-  const reply = await fetch(new URL("report-theme.css?v=2", import.meta.url));
+  const reply = await fetch(new URL("report-theme.css?v=7", import.meta.url));
   if (!reply.ok) throw new Error("无法读取报告导出样式。");
   const theme = await reply.text();
   const notes = element("aside", undefined, "workspace-report-supplements report-export-notes");
@@ -270,7 +366,11 @@ export async function styleReportExport(html, artifact) {
     renderAshareGovernance(template.content, artifact);
     governance = template.outerHTML;
   }
+  const mount = isAshareReport(artifact) && artifact.type === "equity_research" && artifact.meta.language !== "en"
+    ? "<script>(" + mountExport.toString() + ")(" + placeSections.toString() + "," + installPrinting.toString() + ");</script>"
+    : "";
   return html
+    .replace("</body>", () => mount + "</body>")
     .replace("<html lang=", "<html data-workspace-report lang=")
     .replace('<meta name="generator" content="FinRobot" />', '<meta name="generator" content="A 股 AI 研报" />')
     .replace("</head>", () => "<style>" + theme + "</style></head>")

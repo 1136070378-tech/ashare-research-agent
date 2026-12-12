@@ -4,6 +4,15 @@ const targetBasisLine = /^\s*(?:\*\*)?单点目标价被如实隐去的理由[^\
 function cleanProse(text) {
   if (!text) return text;
   return text
+    .replace(/怎样理解估值[？?]?/g, "估值依据与差异")
+    .replace(/下一份财报看什么[？?]?/g, "后续财报观察指标")
+    .replace(/利润变化有现金流支撑吗[？?]?/g, "利润与经营现金流的变化")
+    .replace(/为什么最高估值是最低估值的 ([\d.]+) 倍[？?]?/g, "估值分歧及其成因")
+    .replace(/市场自身隐含了什么[？?]?/g, "股价隐含的增长预期")
+    .replace(/为何不发布加权点价/g, "未采用加权目标价的原因")
+    .replace(/（必须保留）|，必须显性呈现|（必读）/g, "")
+    .replace(/权威现价/g, "报告时股价")
+    .replace(/市场付的价低于现金流经济学隐含的水平/g, "股价低于现金流折现估值")
     .replace(/(?<=[，；])\s*A segment revenue breakdown was not available for this issuer; see the latest annual report for business-line detail/gi, "本次未获取分业务营收，详见公司最新年报")
     .replace(/(?<=[，；])\s*geographic revenue breakdown was not available/gi, "本次未获取分地区营收")
     .replace(/(?<=[\u3400-\u9fff（、，]\s*)impact\s+(\d+)/gi, "影响评分 $1")
@@ -108,6 +117,11 @@ function warningCopy(text) {
   }
   const rerating = /^comps_pe: pricing the target at the peer median implies its own core P\/E must expand from ([\d.]+)× to ([\d.]+)×/.exec(text);
   if (rerating) return `按同行中位数估值，公司的核心市盈率需从 ${rerating[1]} 倍升至 ${rerating[2]} 倍。该假设仍需验证。`;
+  if (/^Step peer_analysis degraded .*Median EV\/EBITDA/.test(text)) return "同业样本不足以计算有效的 EV/EBITDA 中位数，同行估值结果仅供参考。";
+  if (/^total_debt, total_cash not available/.test(text)) return "数据源未提供债务总额和现金余额，企业价值及相关估值倍数无法计算。";
+  if (/^no sample could compute a multiple/.test(text)) return "历史样本不足，未计算历史估值倍数区间。";
+  const unsupported = /^\[NARRATIVE-NUMERIC\] (\d+) narrative field/.exec(text);
+  if (unsupported) return unsupported[1]+" 项文字判断缺少直接的数值支持。";
   if (/^sniper directional trade withheld: no publishable price target to anchor\b/.test(text)) return "";
   return text;
 }

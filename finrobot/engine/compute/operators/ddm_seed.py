@@ -128,9 +128,9 @@ def seed_ddm_inputs(
     normalized: NormalizedFinancials,
     *,
     dividend_history: dict[str, float] | None = None,
-    risk_free_rate: float = DEFAULT_RISK_FREE_RATE,
-    equity_risk_premium: float = DEFAULT_EQUITY_RISK_PREMIUM,
-    terminal_growth_rate: float = DEFAULT_TERMINAL_GROWTH,
+    risk_free_rate: float | None = None,
+    equity_risk_premium: float | None = None,
+    terminal_growth_rate: float | None = None,
     projection_years: int = DEFAULT_PROJECTION_YEARS,
 ) -> DDMInputs:
     """Build a complete DDMInputs from one ticker's snapshot.
@@ -163,8 +163,15 @@ def seed_ddm_inputs(
         ValueError: when no positive dividend can be established (DDM is
             inapplicable to a non-dividend-payer).
     """
+    from finrobot.engine.data.ashare import is_a_share
+    from finrobot.engine.compute.operators.market_assumptions import resolve_rates
+
+    ashare = is_a_share(financials.ticker)
     industry: IndustryDefault = get_industry_default(financials.market.industry)
-    prov: dict[str, str] = {}
+    risk_free_rate, equity_risk_premium, terminal_growth_rate, prov = resolve_rates(
+        ashare, (risk_free_rate, equity_risk_premium, terminal_growth_rate),
+        (DEFAULT_RISK_FREE_RATE, DEFAULT_EQUITY_RISK_PREMIUM, DEFAULT_TERMINAL_GROWTH),
+    )
 
     net_income = financials.income.net_income
     shares = financials.market.shares_outstanding
@@ -357,6 +364,8 @@ def seed_ddm_inputs(
     # ----- beta (CAPM) -------------------------------------------------------
     bank_issuer = is_bank(industry=financials.market.industry, sector=financials.market.sector)
     beta_proxy, beta_proxy_label = _bank_beta_proxy(industry, is_bank_issuer=bank_issuer)
+    if ashare:
+        beta_proxy, beta_proxy_label = 1.0, "A 股缺少可靠的个股 Beta，采用市场中性情景值"
     raw_beta, beta_source = _pick_with_provenance(
         ticker_value=financials.market.beta,
         ticker_label="provider-reported 5y beta",
@@ -405,11 +414,7 @@ def seed_ddm_inputs(
             "raw regression β — structural low-β defensive, not inflated)"
         )
 
-    prov["risk_free_rate"] = f"{risk_free_rate:.1%} (current 10Y US Treasury yield)"
-    prov["equity_risk_premium"] = f"{equity_risk_premium:.1%} (Damodaran implied ERP)"
-    prov["terminal_growth_rate"] = f"{terminal_growth_rate:.1%} (long-run US nominal GDP growth)"
-    prov["shares_outstanding"] = f"current shares outstanding {shares / 1e9:.2f}B shares"
-    prov["current_price"] = f"current share price {money(current_price)}"
+
 
     if roe is not None:
         prov["return_on_equity"] = f"{roe:.1%} (provider-reported ROE)"

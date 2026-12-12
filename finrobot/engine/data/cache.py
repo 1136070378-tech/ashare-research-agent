@@ -72,7 +72,7 @@ def canonical_key(data_type: str | DataType, provider: str | None = None) -> str
     data_type = _normalize_data_type(data_type)
     base = f"{data_type}:canonical:v{CANONICAL_CONTRACT_VERSION}"
     if data_type == DataType.FINANCIALS.value and provider == "eastmoney":
-        return f"{base}:provider=eastmoney:equity-bridge=v2"
+        return f"{base}:provider=eastmoney:equity-bridge=v3"
     return f"{base}:provider={provider}" if provider else base
 
 
@@ -130,7 +130,7 @@ _RAW_SLOT_VERSION: dict[str, int] = {
     DataType.NEWS.value: 2,  # discard cached EastMoney errors returned as empty lists
     DataType.SENTIMENT.value: 2,
     DataType.FORWARD_ESTIMATES.value: 2,
-    DataType.FINANCIALS.value: 5,  # EastMoney balance-sheet preferred stock and minority equity
+    DataType.FINANCIALS.value: 6,  # Industry and period-aligned EastMoney statements
 }
 
 
