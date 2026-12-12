@@ -9,7 +9,16 @@ from pydantic import BaseModel, Field, field_validator
 Focus = Literal["profitability", "cash_flow", "valuation", "risk", "competition"]
 
 
+class ValuationScenario(BaseModel):
+    """Optional decimal rates scoped to one research run, never global settings."""
+
+    risk_free_rate: float | None = Field(default=None, ge=0, le=0.15)
+    equity_risk_premium: float | None = Field(default=None, ge=0, le=0.15)
+    terminal_growth_rate: float | None = Field(default=None, ge=0, le=0.05)
+
+
 class ResearchRequirements(BaseModel):
+    valuation: ValuationScenario | None = None
     detail: Literal["concise", "standard", "detailed"] = "standard"
     focus: list[Focus] = Field(default_factory=list, max_length=5)
     question: str = Field(default="", max_length=1500)

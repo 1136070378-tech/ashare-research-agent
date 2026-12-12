@@ -707,10 +707,24 @@ class EastMoneyProvider(DataProvider):
         bal_rows = bal or []
         cf_rows = cf or []
 
-        main_a = _latest_annual(main_rows)
+        from finrobot.engine.primitives.industry import ashare_industry
+
         inc_a = _latest_annual(inc_rows)
-        bal_a = _latest_annual(bal_rows)
-        cf_a = _latest_annual(cf_rows)
+        period = _report_date(inc_a) or _report_date(_latest_annual(main_rows))
+
+        def matching(rows: list, label: str) -> dict | None:
+            row = next((r for r in rows if period and _report_date(r) == period), None)
+            if rows and row is None:
+                warnings.append(f"{label}没有与利润表匹配的 {period} 数据，未混用其他财年。")
+            return row
+
+        main_a = matching(main_rows, "主要财务指标")
+        bal_a = matching(bal_rows, "资产负债表")
+        cf_a = matching(cf_rows, "现金流量表")
+        val = val if isinstance(val, dict) else {}
+        industry = ashare_industry(val.get("industry"), val.get("company_name"))
+        if not industry:
+            warnings.append("尚未确认行业，通用估值方法的适用性需复核。")
 
         revenue = _pick(inc_a, "TOTAL_OPERATE_INCOME", "OPERATE_INCOME")
         net_income = _pick(inc_a, "PARENT_NETPROFIT")
@@ -743,7 +757,11 @@ class EastMoneyProvider(DataProvider):
             # 兼容引擎契约与本 provider 自己的命名。
             "financial_currency": "CNY",
             "reporting_currency": "CNY",
-            "financial_currency": "CNY",
+            "industry": industry,
+            "country": "CN",
+            "quote_date": val.get("trade_date"),
+            "pe_basis": "ttm",
+            "net_income_basis": "parent",
             "quote_currency": "CNY",
             "revenue": revenue,
             "net_income": net_income,
@@ -863,6 +881,10 @@ class EastMoneyProvider(DataProvider):
                 {
                     # load_yearly_financials 只认 fiscal_year / date 两个键名。
                     "fiscal_year": fy,
+                    "period_basis": "annual",
+                    "return_on_equity": _pct(_pick(main_a, "ROEJQ")),
+                    "gross_margin": _pct(_pick(main_a, "XSMLL")),
+                    "total_equity": _pick(bal_a, "TOTAL_PARENT_EQUITY"),
                     "date": fy,
                     "ticker": info["ticker"],
                     "revenue": _pick(inc_a, "TOTAL_OPERATE_INCOME", "OPERATE_INCOME"),
@@ -897,6 +919,7 @@ class EastMoneyProvider(DataProvider):
             data={
                 "ticker": info["ticker"],
                 "yearly_data": yearly,
+                "valuation_snapshot": val or {},
                 "financial_currency": "CNY",
                 "quote_currency": "CNY",
                 "source_provider": self.name,

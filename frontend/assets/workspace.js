@@ -3,6 +3,8 @@ import {
   isAShareReport, modelId, reportUrl, runWarnings, stageReason, stages, warningList,
 } from "./shared.js?v=2";
 
+import {comparison} from "./compare.js?v=1";
+
 const state = {
   settings: null, health: null, security: null, run: null, stageMap: new Map(), source: null,
   terminalSync: null, configBusy: false, modelDirty: false, adding: false, lookupBusy: false,
@@ -17,13 +19,34 @@ const researchOptions = byId("research-options");
 const modelPreset = byId("model-preset");
 
 function showView(view) {
-  for (const name of ["research", "history"]) {
+  for (const name of ["research", "compare", "history"]) {
     const current = name === view;
     byId(`${name}-view`).hidden = !current;
     const nav = byId(`nav-${name}`);
     if (current) nav.setAttribute("aria-current", "page");
     else nav.removeAttribute("aria-current");
   }
+}
+
+const compare = comparison(() => showView("compare"));
+function openCompare() {
+  showView("compare");
+  byId("compare-query").focus();
+}
+byId("nav-compare").addEventListener("click", openCompare);
+byId("quick-compare").addEventListener("click", openCompare);
+byId("question-options").addEventListener("toggle", (event) => {
+  byId("question-presets").hidden = !event.target.open;
+});
+for (const preset of document.querySelectorAll("[data-ask]")) {
+  preset.addEventListener("click", () => {
+    const input = byId("question");
+    if (!input.value.includes(preset.dataset.ask)) {
+      input.value = [input.value.trim(), preset.dataset.ask].filter(Boolean).join("\n").slice(0, input.maxLength);
+    }
+    updateResearchOptions();
+    input.focus();
+  });
 }
 
 function openSettings() {
@@ -41,9 +64,22 @@ byId("nav-history").addEventListener("click", () => {
 byId("open-settings").addEventListener("click", openSettings);
 byId("configure-model").addEventListener("click", openSettings);
 
+const rates = [...document.querySelectorAll("[data-rate]")];
+function valuationScenario() {
+  const custom = rates.filter(input => input.value !== "");
+  if (!custom.length) return undefined;
+  return Object.fromEntries(custom.map(input => [input.dataset.rate, Number((Number(input.value) / 100).toFixed(6))]));
+}
+for (const input of rates) {
+  input.addEventListener("invalid", () => {
+    researchOptions.open = true;
+    byId("scenario").open = true;
+  });
+}
+
 function updateResearchOptions() {
   const count = document.querySelectorAll(".focus input:checked").length;
-  const customized = count || byId("language").value !== "zh" || byId("detail").value !== "standard";
+  const customized = count || valuationScenario() || byId("language").value !== "zh" || byId("detail").value !== "standard";
   byId("focus-label").textContent = count ? `研究重点（${count}）` : "研究重点";
   byId("options-changed").hidden = !customized;
   const hasQuestion = Boolean(byId("question").value.trim());
@@ -434,6 +470,7 @@ byId("research-form").addEventListener("submit", async (event) => {
       expected_model: expected,
       ...(state.rerun?.artifact ? {source_artifact_id: state.rerun.artifact} : {}),
       ...(!state.rerun?.pipeline || state.rerun.pipeline === "research" ? {research_requirements: {
+        valuation: valuationScenario(),
         detail: byId("detail").value,
         focus: [...document.querySelectorAll(".focus input:checked")].map(({value}) => value),
         question: byId("question").value.trim(),
@@ -617,6 +654,11 @@ function rerun(row) {
   byId("language").value = row.language || "zh";
   byId("detail").value = row.requirements?.detail || "standard";
   byId("question").value = row.requirements?.question || "";
+  for (const input of rates) {
+    const rate = row.requirements?.valuation?.[input.dataset.rate];
+    input.value = Number.isFinite(rate) ? (100 * rate).toFixed(2) : "";
+  }
+  byId("scenario").open = Boolean(valuationScenario());
   byId("question-options").open = Boolean(byId("question").value);
   researchOptions.open = false;
   for (const checkbox of document.querySelectorAll(".focus input")) {
@@ -702,6 +744,12 @@ function historyRow(row, legacy = false) {
     const link = element("a", "打开报告");
     link.href = legacy ? "/workspace/report?legacy=1" : reportUrl(row.artifact);
     actions.append(link);
+    if (!legacy && isAShareReport(row.ticker) && row.pipeline === "research") {
+      const add = element("button", "加入对比", "button quiet");
+      add.type = "button";
+      add.addEventListener("click", () => compare.addReport(row));
+      actions.append(add);
+    }
   }
   if (!legacy && row.ticker && (row.pipeline === "research" || row.id)) {
     const repeat = element("button", "重用设置", "button quiet");
@@ -743,6 +791,7 @@ function historyRecords(data) {
 }
 
 function renderRecent(rows) {
+  compare.suggest(rows);
   const records = new Map();
   for (const row of rows) {
     if (isAShareReport(row.ticker) && !records.has(row.ticker)) records.set(row.ticker, row);
@@ -887,6 +936,12 @@ async function start() {
     showSettings(settings);
     await refreshStatus();
     byId("workspace-content").hidden = false;
+    const params = new URLSearchParams(location.search);
+    if (params.get("view") === "compare") {
+      openCompare();
+      const ticker = params.get("ticker");
+      if (isAShareReport(ticker) && params.get("id")) compare.addReport({ticker, artifact: params.get("id")});
+    } else if (params.get("view") === "history") showView("history");
     if (settings.startup_error) message(modelFeedback, "已有模型配置无法加载，请检查服务商与模型 ID 后重新保存。", "warn");
     loadHistory();
     setInterval(() => refreshStatus().catch(showDisconnect), 2500);

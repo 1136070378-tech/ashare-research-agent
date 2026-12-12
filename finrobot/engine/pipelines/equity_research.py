@@ -17,6 +17,7 @@ from finrobot.engine.data.ashare import is_a_share, money, money_compact
 from finrobot.engine.data.types import DataType
 from finrobot.engine.deps import FinRobotDeps
 from finrobot.engine.models.a_share_governance import AShareOwnershipSnapshot, build_a_share_governance
+from finrobot.research_options import ValuationScenario
 from finrobot.engine.models.financial import (
     CatalystAnalysis,
     CatalystEvent,
@@ -714,6 +715,8 @@ async def _execute_financial_modeling(
             "step but received: " + type(financial_data).__name__
         )
 
+    scenario = _kwargs.get("valuation_scenario")
+    overrides = scenario.model_dump(exclude_none=True) if isinstance(scenario, ValuationScenario) else {}
     # Prefer historical_metrics already built by execute_financial_data_step;
     # fall back to a fresh yfinance fetch when the pipeline ran in a mode that
     # skipped multi-year extraction.
@@ -771,7 +774,9 @@ async def _execute_financial_modeling(
     if is_bank(industry=financial_data.market.industry, sector=financial_data.market.sector):
         structured_context["historical_data"] = financial_data
         try:
-            ddm_seed_out = await _execute_ddm_seed(agent, deps, prompt, structured_context, ticker)
+            ddm_seed_out = await _execute_ddm_seed(
+                agent, deps, prompt, structured_context, ticker, valuation_scenario=scenario
+            )
             structured_context["ddm_params"] = ddm_seed_out.structured
             ddm_calc_out = await _execute_ddm_calc(agent, deps, prompt, structured_context, ticker)
             structured_context["ddm_calc"] = ddm_calc_out.structured
@@ -936,10 +941,15 @@ async def _execute_financial_modeling(
         sector=financial_data.market.sector,
         ticker=ticker,
     )
-    dcf_inputs = seed_dcf_inputs(
-        financial_data, historical, forward_growth=forward_growth, cyclical=cyclical
-    )
+    async def trailing_band():
+        if financial_data.provenance and financial_data.provenance.period_basis != "ttm":
+            return None
+        return await fetch_reverse_multiple_band(ticker, "ev_ebitda", deps.data_layer)
+
     try:
+        dcf_inputs = seed_dcf_inputs(
+            financial_data, historical, forward_growth=forward_growth, cyclical=cyclical, **overrides
+        )
         dcf_result = calculate_dcf(dcf_inputs)
     except (ValueError, ArithmeticError) as e:
         # The DCF is not applicable when the Gordon terminal value is undefined
@@ -957,7 +967,7 @@ async def _execute_financial_modeling(
         if current_price > 0:
             from finrobot.engine.pipelines._helpers import build_valuation_synthesis
 
-            ev_band = await fetch_reverse_multiple_band(ticker, "ev_ebitda", deps.data_layer)
+            ev_band = await trailing_band()
             vs = build_valuation_synthesis(
                 structured_context,
                 current_price,
@@ -1134,7 +1144,7 @@ async def _execute_financial_modeling(
         # band=None, so the football field lost a whole real method and the
         # synthesis ran on fewer corroborating methods (lower confidence). Every
         # input is a reported figure; net debt stays None≠0-gated downstream.
-        ev_band = await fetch_reverse_multiple_band(ticker, "ev_ebitda", deps.data_layer)
+        ev_band = await trailing_band()
         vs = build_valuation_synthesis(
             structured_context,
             current_price,

@@ -134,32 +134,31 @@ def _confidence_dial(
     if len(methods) == 1:
         only = methods[0]
         ratio = only.mid / current_price if current_price > 0 else float("inf")
-        band = abs(only.mid) * _DIAL_SINGLE_BAND_FRAC
-        if 1.0 / SINGLE_METHOD_DIVERGENCE_RATIO_K <= ratio <= SINGLE_METHOD_DIVERGENCE_RATIO_K:
+        calibrated = 1.0 / SINGLE_METHOD_DIVERGENCE_RATIO_K <= ratio <= SINGLE_METHOD_DIVERGENCE_RATIO_K
+        if only.name == "dcf":
+            # Preserve the modeled shocks through synthesis. Missing scenarios
+            # cannot be replaced by a fixed percentage of the DCF midpoint.
+            if only.low < only.mid < only.high:
+                lower, upper = only.low, only.high
+                range_note = "range from the DCF sensitivity grid"
+            else:
+                lower, upper = None, None
+                range_note = "insufficient DCF scenarios for a range"
+        else:
+            band = abs(only.mid) * _DIAL_SINGLE_BAND_FRAC
+            lower, upper = only.mid - band, only.mid + band
+            range_note = "band widened for single-method uncertainty"
+        if calibrated:
             return (
-                "medium",
-                None,
-                only.mid - band,
-                only.mid + band,
-                False,
-                f"single method {only.name} with no cross-validation — band widened, confidence medium.",
+                "medium", None, lower, upper, False,
+                f"single method {only.name} with no cross-validation — {range_note}, confidence medium.",
             )
-        # Off the single-method calibration band: withhold the POINT (no false-precise
-        # headline stamped on a lone, far-from-market method) — but STILL ship the band.
-        # Contract ②: 单方法/估值远离市价 → 给区间、标低置信、不撤回(给基本面底 + 市价 gap),
-        # never blank a field. This mirrors the multi-method extreme-withhold path below,
-        # which likewise returns lo/hi while withholding the point — the two withhold paths
-        # must be symmetric (a lone method is not LESS deserving of a visible range).
         return (
-            "very_low",
-            None,
-            only.mid - band,
-            only.mid + band,
-            True,
+            "very_low", None, lower, upper, True,
             f"single method {only.name} {money(only.mid, 0)} is {ratio:.2g}x the market price, outside the "
             f"[{1.0 / SINGLE_METHOD_DIVERGENCE_RATIO_K:.2g}x,"
-            f"{SINGLE_METHOD_DIVERGENCE_RATIO_K:.0f}x] single-method calibration band — point target withheld (avoid stamping "
-            f"false precision on a lone far-from-market method); the band still provides a fundamental floor, with direction taken from the market implied.",
+            f"{SINGLE_METHOD_DIVERGENCE_RATIO_K:.0f}x] single-method calibration band — point target withheld, "
+            f"{range_note}.",
         )
 
     # ≥2 methods: tier from inter-method agreement (NOT market distance).
