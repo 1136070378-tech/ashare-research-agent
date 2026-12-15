@@ -540,6 +540,48 @@ def _withhold(artifact: "Artifact", violations: list[tuple[ContractClause, Findi
     if ids:
         structured["withheld_reason"] = "contract_" + "+".join(ids)
 
+    # Synchronize nested synthesis & thesis publication fields so no consumer
+    # (summary_extractor.extract_tagline, report cover, toolbar, value review)
+    # resurrects the withheld target or upside.
+    vs = structured.get("valuation_synthesis")
+    if isinstance(vs, dict):
+        vs["valuation_withheld"] = True
+        vs["upside_downside"] = None
+
+    thesis = structured.get("thesis")
+    if isinstance(thesis, dict):
+        if "tagline" in thesis:
+            thesis["tagline"] = None
+        raw_basis = str(thesis.get("price_target_basis") or "").strip()
+        upper_basis = raw_basis.upper()
+        if not upper_basis.startswith("POINT TARGET WITHHELD") and not upper_basis.startswith(
+            "FAIRLY VALUED"
+        ):
+            clause_list = ", ".join(ids) if ids else "output contract"
+            thesis["price_target_basis"] = (
+                f"POINT TARGET WITHHELD ({clause_list}): target withheld by the output contract; "
+                "directional verdict still stands."
+            )
+
+    # Reconcile supplementary value-investing review if it ran before a late
+    # contract withhold fired so target-derived references never leak.
+    vir = structured.get("value_investing_review")
+    if isinstance(vir, dict):
+        stances = vir.get("stance_guidance")
+        if isinstance(stances, list):
+            for st in stances:
+                if isinstance(st, dict):
+                    st["valuation_reference"] = (
+                        "主研报已按输出合同暂缓发布单点目标价（不含自设目标价）。"
+                    )
+        ev_reg = vir.get("evidence_registry")
+        if isinstance(ev_reg, dict) and isinstance(ev_reg.get("valuation.synthesis"), dict):
+            ev_reg["valuation.synthesis"]["value"] = "主研报估值单点目标价已暂缓发布（分项方法分歧或合同约束）"
+        vir_warnings = vir.get("warnings")
+        note = "输出合同已暂缓主研报单点目标价，已同步清除价值审查中的目标价区间引用。"
+        if isinstance(vir_warnings, list) and note not in vir_warnings:
+            vir_warnings.append(note)
+
     # The point-target conclusion is the tagline (a ≤60-char headline call that
     # often quotes the number) — neutralise it since the target is withheld. The
     # directional `recommendation` mirror is PRESERVED (verdict still ships); the

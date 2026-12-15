@@ -245,11 +245,51 @@ function showConsensus(byId, snapshot) {
 }
 
 
+function showContractNotice(byId, structured, warnings) {
+  const section = byId("report-contract-notice");
+  if (!section) return;
+  const isWithheld = structured?.valuation_withheld === true
+    || structured?.valuation_synthesis?.valuation_withheld === true;
+  const contractClauses = (Array.isArray(warnings) ? warnings : [])
+    .map((w) => /^\[CONTRACT\/(C\d+[a-z]?)\]\s+(.+)$/i.exec(String(w || "").trim()))
+    .filter(Boolean);
+  if (!isWithheld && !contractClauses.length) return;
+  const basis = String(structured?.thesis?.price_target_basis || "").trim();
+  const isFairlyValued = /^FAIRLY VALUED/i.test(basis);
+  const summaryNode = byId("report-contract-summary");
+  if (summaryNode) {
+    if (isFairlyValued) {
+      message(summaryNode, "当前股价落在估值合理区间内，本报告暂不锚定单点目标价；方向性判断与区间参考仍保留。");
+    } else if (contractClauses.some((m) => m[1].toLowerCase() === "c1b")) {
+      message(
+        summaryNode,
+        "多方法估值分歧超出 2× 互证上限，输出合同（C1b）已暂缓发布单点目标价；方向性评级保留，正文及附表中的分项估值与区间仅作研究对照。",
+        "warn",
+      );
+    } else if (isWithheld) {
+      message(
+        summaryNode,
+        "本报告已按风控与估值互证规则暂缓发布单点目标价；方向性评级保留，以下估值方法与区间仅作参考，请勿作为单一目标价使用。",
+        "warn",
+      );
+    } else {
+      message(summaryNode, "本报告触发输出合同复核提示，请结合以下说明审慎解读估值结论。", "warn");
+    }
+  }
+  const list = byId("report-contract-list");
+  if (list && contractClauses.length) {
+    warningList(list, contractClauses.map((m) => `[${m[1]}] ${m[2]}`));
+  }
+  section.hidden = false;
+}
+
+
 export function renderReportSupplements(container, artifact) {
   const content = document.getElementById("workspace-report-supplements").content.cloneNode(true);
   const byId = (id) => content.getElementById(id);
   const {meta, outputs} = artifact;
   const {structured} = outputs;
+  showContractNotice(byId, structured, outputs.warnings);
   showFocus(byId, meta);
   showNewsAndAnnouncements(byId, structured.market_announcements, structured.a_share_news, structured.catalyst_analysis);
   showPeers(byId, structured.peer_analysis, structured.a_share_peer_candidates);

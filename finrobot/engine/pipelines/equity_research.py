@@ -1356,7 +1356,18 @@ async def _execute_technical_analysis(
 _DOLLAR_RE = re.compile(
     r"([-−]\s?)?"
     r"[¥$]\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
-    r"(\s?(?:[KMBT]\b|million\b|billion\b|trillion\b|bn\b|mn\b|tn\b))?",
+    r"(\s?(?:万亿|亿|万|[KMBT]\b|million\b|billion\b|trillion\b|bn\b|mn\b|tn\b))?",
+    re.IGNORECASE,
+)
+
+# Per-share / per-10-shares accounting & dividend cues immediately preceding a
+# currency token — these are factual distributions or financial statement lines,
+# never restatements of the headline price target (e.g. "每10股派发¥10.43",
+# "每股净资产¥43.43", "EPS $5.70").
+_NON_TARGET_PREFIX_RE = re.compile(
+    r"(?:每\s*10\s*股\s*(?:含税)?(?:现金分红|派发|派息|派现|分红|派)"
+    r"|每股(?:现金分红|派息|分红|派现|股息|收益|净资产)"
+    r"|(?:派发|派息|派现|现金分红|分红|股息|BVPS|DPS|EPS)\s*(?:约|为|达|合计)?)\s*$",
     re.IGNORECASE,
 )
 
@@ -1438,9 +1449,15 @@ def _reconcile_narrative_targets(
             # ship the sign-corrupted "-$276.43". Skip, like suffixed amounts.
             if match.group(1):
                 return match.group(0)
-            # Magnitude-suffixed amounts ($3.41T market cap, $391.0B EV) are
-            # never per-share targets — out of scope for target reconciliation.
+            # Magnitude-suffixed amounts ($3.41T market cap, $391.0B EV,
+            # ¥2.59万亿 / ¥4,101.36亿) are never per-share targets — out of scope
+            # for target reconciliation.
             if match.group(3):
+                return match.group(0)
+            # Explicit dividend / EPS / BVPS cues immediately before the symbol
+            # are financial facts, never a drifting price target.
+            prefix = text[max(0, match.start() - 18) : match.start()]
+            if _NON_TARGET_PREFIX_RE.search(prefix):
                 return match.group(0)
             try:
                 value = float(match.group(2).replace(",", ""))
@@ -1515,15 +1532,16 @@ def apply_canonical_override(
     # POINT target may be honestly withheld (valuation_withheld) while the verdict
     # still ships. Hard-enforce both — same inputs always produce the same numbers;
     # if the LLM drifted, log it for prompt-fidelity evals.
-    allowed_mids = [m.mid for m in vs.methods] if isinstance(vs, ValuationSynthesis) else []
-    # The published value-band bounds (target_low/high — e.g. a bank's residual-income
-    # band [RI@trailing, RI@forward]) are legitimate published numbers the deterministic
-    # canonical basis prints, but they are NOT per-method mids. Without whitelisting them
-    # the withheld-path scrubber (canonical_target=None) erases them to "[target withheld]"
-    # and silently reverts 撤点≠撤区间 — washing the very band the basis is meant to show
-    # (JPM "value band [[target withheld], [target withheld]]"). They are published values,
-    # so prose citing them is citation, not a smuggled fabricated point.
+    allowed_mids: list[float] = []
     if isinstance(vs, ValuationSynthesis):
+        for m in vs.methods:
+            allowed_mids.append(m.mid)
+            if m.low is not None and m.low > 0:
+                allowed_mids.append(m.low)
+            if m.high is not None and m.high > 0:
+                allowed_mids.append(m.high)
+        if vs.weighted_price is not None and vs.weighted_price > 0:
+            allowed_mids.append(vs.weighted_price)
         allowed_mids += [b for b in (vs.target_low, vs.target_high) if b is not None]
     market_price = vs.current_price if isinstance(vs, ValuationSynthesis) else None
 
