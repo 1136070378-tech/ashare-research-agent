@@ -87,6 +87,11 @@ def create_sub_agents(
                 f"source of truth; quote these figures verbatim)\n"
                 f"```json\n{body}\n```"
             )
+        if canonical_type in (DataType.VALUATION_HISTORY, DataType.VALUATION_BACKTEST):
+            return (
+                f"{canonical_type.value} contains multi-year daily time-series rows and is "
+                "consumed by the deterministic valuation_backtest step rather than raw tool dumps."
+            )
         result = await ctx.deps.data_layer.fetch(canonical_type, norm_ticker)
         if canonical_type is DataType.NEWS:
             # Headlines are third-party text — flatten + untrusted-wrap before

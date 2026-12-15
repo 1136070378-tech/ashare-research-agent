@@ -1,0 +1,172 @@
+/* Print-to-PDF layout for both live /workspace/report and offline exported HTML. */
+@page {
+  size: A4;
+  margin: 14mm 12mm;
+}
+
+@media print {
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  html,
+  body,
+  html[data-workspace-report],
+  html[data-workspace-report] body,
+  .workspace-report-scroll,
+  #main-scroll,
+  #root,
+  [data-testid="artifact-detail-page"] {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    position: static !important;
+    background: #fff !important;
+    color: #18181b !important;
+  }
+
+  body {
+    font-size: 10pt;
+    line-height: 1.55;
+  }
+
+  /* Hide interactive navigation, toolbars, sticky sidebar TOC, and collapsed duplicate markdown transcript */
+  .workspace-report-header,
+  [data-testid="report-toolbar"],
+  [data-testid="report-back"],
+  .report-doc > div > aside,
+  button[data-testid="export-pdf-btn"],
+  #report-transcript:not([open]) {
+    display: none !important;
+  }
+
+  /* Collapse multi-column shells (live .report-doc and exported .report-export-shell) */
+  .report-doc,
+  .report-doc > div,
+  .report-export-shell,
+  .report-export-notes,
+  .workspace-report-supplements {
+    display: block !important;
+    width: auto !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    position: static !important;
+  }
+
+  .workspace-report-supplements .panel,
+  .panel {
+    box-shadow: none !important;
+    border-color: #d4d4d8 !important;
+    margin: 0 0 12px !important;
+    padding: 12px 14px !important;
+  }
+
+  /* Allow horizontal/vertical scroll containers (both supplement & inline React tables) to print fully */
+  .table-scroll,
+  .governance-table-wrap,
+  .value-table-wrap,
+  .backtest-table-wrap,
+  #root [style*="overflow-x: auto"],
+  #root [style*="overflow-y: auto"] {
+    overflow: visible !important;
+    max-height: none !important;
+  }
+
+  table {
+    font-size: 8.8pt;
+    line-height: 1.45;
+    width: 100% !important;
+    table-layout: auto;
+    word-break: break-word;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+
+  tfoot {
+    display: table-footer-group;
+  }
+
+  /* Avoid orphan headings and split table rows / compact cards, but let long sections paginate */
+  h1,
+  h2,
+  h3,
+  h4,
+  summary {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .value-master-grid {
+    display: block !important;
+  }
+
+  .value-master-card {
+    margin-bottom: 10px !important;
+  }
+
+  tr,
+  figure,
+  blockquote,
+  .value-master-head,
+  .value-verdict-banner,
+  .value-mirror-box,
+  .backtest-chart-wrap,
+  .recharts-responsive-container {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  /* Targeted chart scaling — never override small icons or collapse Recharts height */
+  .recharts-responsive-container {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+  }
+
+  .recharts-wrapper {
+    max-width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  .recharts-legend-wrapper {
+    position: static !important;
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+
+  .recharts-surface {
+    max-width: 100% !important;
+    height: auto !important;
+  }
+
+  .backtest-svg {
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    display: block !important;
+  }
+
+  /* Clean typography for expanded markdown transcript */
+  .report-format {
+    max-width: none !important;
+    font-size: 10pt !important;
+    line-height: 1.65 !important;
+  }
+
+  .report-format > :is(h2, h3) {
+    margin: 18px 0 10px !important;
+    padding-top: 12px !important;
+  }
+
+  a {
+    color: #18181b !important;
+    text-decoration: underline;
+  }
+}

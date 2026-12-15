@@ -6,16 +6,21 @@
   <meta name="referrer" content="no-referrer">
   <title>研究报告 · A 股 AI 研报</title>
   <link rel="stylesheet" href="/assets/index-_aUZ_Db9.css?v=3">
-  <link rel="stylesheet" href="/workspace-assets/workspace.css?v=2">
-  <link rel="stylesheet" href="/workspace-assets/report-theme.css?v=2">
-  <link rel="stylesheet" href="/workspace-assets/report-layout.css?v=1">
+  <link rel="stylesheet" href="/workspace-assets/workspace.css?v=3">
+  <link rel="stylesheet" href="/workspace-assets/report-theme.css?v=4">
+  <link rel="stylesheet" href="/workspace-assets/report-layout.css?v=2">
+  <link rel="stylesheet" href="/workspace-assets/report-print.css?v=3">
+  <script type="module" src="/workspace-assets/report-print.js?v=3"></script>
   <script type="module" src="/assets/index-FEqZq3m-.js?v=workspace-report-13"></script>
 </head>
 <body>
   <header class="topbar workspace-report-header">
     <div class="top-inner">
       <a class="brand" href="/workspace">A 股 AI 研报</a>
-      <a class="button secondary" href="/workspace">返回工作台</a>
+      <div class="header-actions">
+        <button id="export-pdf" data-testid="export-pdf-btn" class="button primary" type="button" disabled title="报告加载完成后可导出 PDF 或打印">导出 PDF / 打印</button>
+        <a class="button secondary" href="/workspace">返回工作台</a>
+      </div>
     </div>
   </header>
   <main id="main-scroll" class="workspace-report-scroll" aria-label="研究报告">
@@ -58,7 +63,15 @@
         <dl id="requirements"></dl>
         <div id="findings"></div>
       </section>
-      <details class="panel wide report-reading" id="report-transcript" hidden>
+      <section class="panel wide" id="report-value" hidden>
+        <h2>价值投资四大师审查</h2>
+        <div id="value-content"></div>
+      </section>
+      <section class="panel wide" id="report-backtest" hidden>
+        <h2>历史估值与策略回测</h2>
+        <div id="backtest-content"></div>
+      </section>
+      <details class="panel wide report-reading" id="report-transcript" data-print-skip-auto-open hidden>
         <summary>查看完整研报正文</summary>
         <article id="report-body" class="report-format"></article>
       </details>

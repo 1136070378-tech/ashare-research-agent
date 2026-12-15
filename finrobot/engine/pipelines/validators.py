@@ -483,8 +483,22 @@ def validate_peer_comps(comps: PeerComps) -> ValidationResult:
             passed=False,
             error="Peer comps failed sanity check: " + "; ".join(violations),
         )
+    # Balance-sheet financials (banks/insurers) have no meaningful EV/EBITDA (debt/cash
+    # are operating raw material and often unreported on A-share bank statements). Scope
+    # the exemption strictly to financial_sector issuers with finite, positive P/B and P/E
+    # medians so non-financial peer sets never bypass EV/EBITDA validation.
     if comps.median_ev_ebitda is None:
-        return ValidationResult(passed=False, error="Median EV/EBITDA statistics not computed")
+        fin_medians_ok = (
+            comps.financial_sector
+            and comps.median_pb is not None
+            and _math.isfinite(comps.median_pb)
+            and comps.median_pb > 0
+            and comps.median_pe is not None
+            and _math.isfinite(comps.median_pe)
+            and comps.median_pe > 0
+        )
+        if not fin_medians_ok:
+            return ValidationResult(passed=False, error="Median EV/EBITDA statistics not computed")
 
     # Non-fatal data-quality warnings → comps.warnings (caller may mutate):
     # floor drops (out-of-band multiples excluded from medians) + cross-sectional
@@ -690,3 +704,69 @@ def validate_ddm_output(output: str) -> ValidationResult:
         passed=False,
         error=f"Expected at least 3 DDM components, found {found}",
     )
+
+
+def validate_valuation_backtest(data: object) -> ValidationResult:
+    """Validate deterministic historical valuation backtest output."""
+    from finrobot.engine.models.valuation_backtest import ValuationBacktestResult
+
+    if not isinstance(data, ValuationBacktestResult):
+        return ValidationResult(passed=False, error="Expected ValuationBacktestResult")
+    if data.available:
+        if data.metric_used is None or data.evaluated_days <= 0:
+            return ValidationResult(
+                passed=False,
+                error="Available backtest missing metric_used or evaluated_days",
+            )
+        if data.strategy is None or data.buy_hold is None:
+            return ValidationResult(
+                passed=False,
+                error="Available backtest missing strategy or buy_hold metrics",
+            )
+    return ValidationResult(passed=True)
+
+
+def validate_value_investing_review(data: object) -> ValidationResult:
+    """Validate AI Berkshire value-investing committee review (complete, partial, or precheck-only)."""
+    from finrobot.engine.models.value_investing import ValueInvestingReview
+
+    if not isinstance(data, ValueInvestingReview):
+        return ValidationResult(passed=False, error="Expected ValueInvestingReview")
+    if len(data.quality_screen.rules) != 7:
+        return ValidationResult(
+            passed=False,
+            error=f"Expected 7 quality-screen rules, got {len(data.quality_screen.rules)}",
+        )
+    if len(data.veto_checklist) != 8:
+        return ValidationResult(
+            passed=False,
+            error=f"Expected 8 quick-veto items, got {len(data.veto_checklist)}",
+        )
+    if data.review_status == "complete":
+        if data.masters_completed != 4:
+            return ValidationResult(
+                passed=False,
+                error=f"Complete review requires 4 masters, got {data.masters_completed}",
+            )
+        if len(data.six_gates) != 6:
+            return ValidationResult(
+                passed=False,
+                error=f"Complete review requires 6 gates, got {len(data.six_gates)}",
+            )
+        if len(data.stance_guidance) != 3:
+            return ValidationResult(
+                passed=False,
+                error=f"Complete review requires 3 stance profiles, got {len(data.stance_guidance)}",
+            )
+        if data.mirror_test is None or len(data.mirror_test.statements) != 5:
+            return ValidationResult(
+                passed=False,
+                error="Complete review requires 5 mirror-test statements",
+            )
+    unverified_vetoes = sum(1 for v in data.veto_checklist if v.status == "unverified")
+    if data.overall_verdict == "pass" and (data.review_status != "complete" or unverified_vetoes >= 2):
+        return ValidationResult(
+            passed=False,
+            error="Review cannot publish verdict='pass' when incomplete or >=2 vetoes remain unverified",
+        )
+    return ValidationResult(passed=True)
