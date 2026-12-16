@@ -52,6 +52,9 @@ export function placeSections(root, notes) {
   const appendix = root.querySelector('[data-testid="toc-workspace-report-notes"]');
   if (appendix?.lastChild?.nodeType === 3) appendix.lastChild.data = "研究补充";
   const labels = new Map([
+    ["来源：10-K 文件 + 确定性预测模型","来源：报告保存的财务数据与现金流预测模型"],
+    ["对比 SPX","基准以行情源披露为准"],["≈ Market Risk","接近市场波动"],
+    ["≈ MARKET RISK","接近市场波动"],
     ["Football Field · 多方法三角互证","不同估值方法的结果与区间"],
     ["多空论证 · 估值依据 · 市场隐含","支持因素、风险与估值依据"],
     ["同业三视图","同业财务指标与估值倍数"],
@@ -145,6 +148,27 @@ export function placeSections(root, notes) {
     }
     else if (node.hasAttribute("data-lead")) chapter.insertBefore(block,chapter.firstElementChild?.nextSibling || null);
     else chapter.append(block);
+  }
+  const summary = notes.querySelector(".print-summary");
+  if (summary) {
+    summary.setAttribute("data-report-insert","overview");
+    const toc = summary.querySelector("nav");
+    const names = {thesis:"投资论点",overview:"公司概览",competitive:"竞争格局",financial:"财务分析",
+      valuation:"估值与审查",sensitivity:"敏感性分析",news:"新闻与事件",catalysts:"催化剂信号",
+      technical:"技术分析",data:"财务数据与核查",ownership:"股权与治理"};
+    for (const section of root.querySelectorAll('section[data-testid^="chapter-"]')) {
+      if (!names[section.id]) continue;
+      const link = document.createElement("a");
+      link.href = "#"+section.id;
+      link.textContent = String(toc.children.length+2).padStart(2,"0")+"　"+names[section.id];
+      toc.append(link);
+    }
+    cover.append(summary);
+  }
+  // Only label charts that actually exist. Leave the interactive SVG intact.
+  let count = 0;
+  for(const figure of root.querySelectorAll(".card:has(.recharts-responsive-container),.cash-chart,.backtest-chart-wrap")) {
+    figure.dataset.figure = "图 "+(++count);
   }
   for (const anchor of notes.querySelectorAll(".report-index a")) {
     anchor.onclick=()=>{

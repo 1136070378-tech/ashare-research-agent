@@ -20,6 +20,7 @@ from pydantic import BaseModel, ValidationError
 from uvicorn import Server
 
 from frontend.comparison import CompareRequest, compare
+from frontend.report_exports import install_report_exports
 from finrobot.artifact.models import Artifact
 from finrobot.engine.data.interface import ProviderError
 from finrobot.engine.data.providers.eastmoney_provider import (
@@ -161,6 +162,9 @@ def _legacy_artifact() -> tuple[Artifact | None, str]:
         return None, ""
     except (OSError, RuntimeError, ValidationError, ValueError):
         return None, "demo_output/artifact.json 无法通过报告结构校验。"
+
+
+install_report_exports(router, _legacy_artifact)
 
 
 @router.get("/api/local/legacy")

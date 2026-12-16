@@ -82,6 +82,10 @@ function clearTimers() {
 
 function resetReadiness(newRouteKey) {
   document.getElementById("print-warning").hidden = true;
+  for (const id of ["export-word", "word-error", "compare-report", "copy-summary"]) {
+    const item = document.getElementById(id);
+    if (item) item.hidden = true;
+  }
   clearTimers();
   readiness.generation += 1;
   readiness.mounted = false;
@@ -223,7 +227,7 @@ if (button) {
   }
 
   button.addEventListener("click", async () => {
-    if (button.disabled) return;
+    if (button.disabled || readiness.routeKey !== location.pathname + location.search) return;
     const generation = readiness.generation;
     await document.fonts.ready;
     if (generation !== readiness.generation || button.disabled) return;

@@ -21,11 +21,13 @@
       <nav class="report-actions" aria-label="报告操作">
         <button type="button" id="copy-summary" hidden>复制摘要</button>
         <a id="compare-report" hidden>加入对比</a>
+        <button type="button" id="export-word" hidden>导出 Word</button>
         <button id="export-pdf" data-testid="export-pdf-btn" class="button primary" type="button" disabled title="报告加载完成后可导出 PDF 或打印">导出 PDF / 打印</button>
         <a class="button secondary" href="/workspace">返回工作台</a>
       </nav>
     </div>
   </header>
+  <p id="word-error" class="report-caution" role="alert" hidden></p>
   <p id="print-warning" class="report-caution" role="status" hidden></p>
   <div id="main-scroll" class="workspace-report-scroll" aria-label="研究报告">
     <div id="root"></div>
