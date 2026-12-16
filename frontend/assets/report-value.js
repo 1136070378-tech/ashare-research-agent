@@ -45,7 +45,7 @@ function evidenceTags(ids, registry) {
     const rawVal = String(item.value || "");
     const shortVal = rawVal.length > 52 ? `${rawVal.slice(0, 51)}…` : rawVal;
     const tag = element("span", `${item.label}：${shortVal}`, "value-evidence-chip");
-    const tip = [`${item.label}：${rawVal}`, item.source ? `来源：${item.source}` : ""].filter(Boolean).join("｜");
+    const tip = [`${item.label}：${rawVal}`, item.period || "", item.source ? `来源：${item.source}` : ""].filter(Boolean).join("｜");
     if (tip) tag.title = tip;
     wrap.append(tag);
     count++;
@@ -301,7 +301,7 @@ export function renderValueInvestingReview(section, container, review) {
     ].filter(Boolean);
     const rigorLine = [
       rigor.market_cap_note,
-      items.length ? `Decimal 验算指标：${items.join(" · ")}` : "",
+      items.length ? `估值与财务指标：${items.join(" · ")}` : "",
     ].filter(Boolean).join(" ｜ ");
     if (rigorLine) frag.append(element("p", rigorLine, "help"));
   }

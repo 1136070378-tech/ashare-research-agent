@@ -1,5 +1,5 @@
-// Offline fixture test. Run from repository root with Playwright available.
-// node tests/export-browser.cjs <output-directory> [viewport-width]
+// Run via python tests/run_export_browser.py <output-directory> [viewport-width]
+// so Word and the price audit use the same fixture as the browser.
 const {chromium} = require("playwright");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -40,13 +40,21 @@ async function run(browser) {
       p.startsWith("/workspace-assets/")?"frontend/assets/"+p.slice(18):
       p.startsWith("/assets/")?"static"+p:null;
     if(file && fs.existsSync(file))return route.fulfill({path:file});
+    if (p.startsWith("/api/local/reports/") && process.env.EXPORT_TEST_PORT) {
+      return route.continue({url:"http://127.0.0.1:"+process.env.EXPORT_TEST_PORT+p});
+    }
     if(p==="/api/artifacts/"+artifact.id)return route.fulfill({json:artifact});
     return route.fulfill({json:p.includes("/timeline")?[]:{}});
   });
-  await page.goto("http://127.0.0.1:8765/workspace/report?id="+artifact.id,{waitUntil:"networkidle"});
+  await page.goto("http://127.0.0.1:"+(process.env.EXPORT_TEST_PORT || "8765")+"/workspace/report?id="+artifact.id,{waitUntil:"networkidle"});
   const pdf = page.locator("#export-pdf");
   const buttons = await page.locator('button:visible').allTextContents();
   console.log("Toolbar",buttons);
+  if(process.env.EXPORT_TEST_PORT){
+    const [word]=await Promise.all([page.waitForEvent("download"),page.locator("#export-word").click()]);
+    await word.saveAs(save("report.docx"));
+    assert.ok(fs.statSync(save("report.docx")).size>5000);
+  }
   const before = await page.locator("details[open]").count();
   await pdf.click();
   await page.waitForFunction(()=>window.printed);

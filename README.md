@@ -58,6 +58,22 @@
 - 默认的 FinRobot 数据目录为 `~/.finrobot`。已有 `runs.db` 保存任务、状态、阶段与研报关联，`artifacts.db` 保存报告快照。设置和密钥仍由原存储机制维护。删除任务时，已登记在 FinRobot 数据目录下的 `exports/` 文件可随任务清理。
 - 项目内有 `demo_output/artifact.json` 时，工作台验证其结构，数据库未收录同一 ID 时提供旧报告入口。历史中的「删除」可清理这份旧导出及其匹配的配套文件。工作台不会执行导出中的 HTML 内容。
 
+## 导出个股研报
+
+在本地工作台打开已保存的中文 A 股研报。导出使用报告保存时的数据，不刷新行情，也不调用模型。
+
+- **PDF**　等报告加载完成后点击「导出 PDF / 打印」，在 Chrome 或 Edge 中选「另存为 PDF」、A4、默认缩放，启用背景图形并关闭浏览器的页眉页脚。打印时自动展开补充正文，结束后恢复原来的折叠状态。
+- **HTML**　点击「导出 HTML」，保存后可离线打开和打印。离线文件包含报告正文、图表及核查结果，外部资料链接需要联网打开。
+- **Word**　先在工作台所用的 Python 环境安装可选依赖 `python -m pip install "python-docx>=1.1"`。在线打开本地报告后点击「导出 Word」。Word 用可编辑表格呈现估值、敏感性、回测与证据，保留原始研报正文和来源链接。未安装时仍可导出 PDF 和 HTML。
+
+「正文价格核查」按正文显示的精度，对照快照中的现价和本报告单点目标价。它只识别明确标注的人民币价格，跳过可识别的第三方目标价、区间和情景估值。缺单位、缺报价或披露冲突会单列。核查范围限于正文与保存字段的一致性，未核实外部行情。
+
+### 复验导出
+
+在项目根目录运行 `node --test tests/*.test.mjs` 和 `python -m pytest tests/test_report_audit.py tests/test_report_docx.py tests/test_report_exports.py`。浏览器验收还需安装开发依赖（含 python-docx、pypdfium2），并让 Node 能导入 Playwright 和启动 Chromium。Windows 已装 Edge 时，可在 PowerShell 设置 `$env:BROWSER_CHANNEL="msedge"`。
+
+`python tests/run_export_browser.py ../export-check 1440` 从合成快照下载 Word、HTML，生成直接打印和离线重印的两份 PDF，并校验正文、来源、图表标签和分页。可用另一目录和宽度 980 再测一次。脚本使用临时本地接口，输出目录中的同名样张会被覆盖。
+
 ## 排查
 
 | 现象 | 检查方法 |

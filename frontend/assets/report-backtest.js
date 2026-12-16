@@ -234,52 +234,38 @@ function buildBucketTable(buckets, currentBucket) {
   if (!Array.isArray(buckets) || !buckets.length) return null;
   const wrap = element("div", undefined, "backtest-table-wrap");
   const table = element("table");
-  const thead = element("thead");
-  const hrow = element("tr");
-  for (const col of [
-    "历史分位区间",
-    "60 日（约 3 月）胜率 / 中位收益",
-    "120 日（约 6 月）胜率 / 中位收益",
-    "250 日（约 1 年）胜率 / 中位收益",
-    "1 年样本（月度 / 互不重叠）",
-  ]) {
-    const th = element("th", col);
+  const head = table.createTHead().insertRow();
+  for (const label of ["分位","采样方式","60 日","120 日","250 日"]) {
+    const th = element("th",label);
     th.scope = "col";
-    hrow.append(th);
+    head.append(th);
   }
-  thead.append(hrow);
-  const tbody = element("tbody");
-
-  const cellText = (h) => {
-    if (!h || !h.monthly_sampled_observations) return "样本不足";
-    const n = h.monthly_sampled_observations;
-    const pos = Number.isFinite(h.positive_count_monthly) ? h.positive_count_monthly : Math.round((h.win_rate_monthly || 0) * n);
-    if (n < 3) {
-      return `样本不足（${pos}/${n} 正，${fmtPct(h.median_return_monthly)}）`;
-    }
-    return `${fmtPct(h.win_rate_monthly, false)} / ${fmtPct(h.median_return_monthly)}（n=${n}）`;
-  };
-
+  function format(h, independent) {
+    if (!h) return "—";
+    const n = independent ? h.non_overlapping_observations : h.monthly_sampled_observations;
+    const win = independent ? h.win_rate_non_overlapping : h.win_rate_monthly;
+    const median = independent ? h.median_return_non_overlapping : h.median_return_monthly;
+    if (!n) return "无样本";
+    const positives = independent ? h.positive_count_non_overlapping : h.positive_count_monthly;
+    const count = positives ?? (Number.isFinite(win) ? Math.round(win*n) : "—");
+    const rate = n < 3 ? `${count}/${n} 正（样本少）` : `${fmtPct(win,false)}（n=${n}）`;
+    return `${rate} / ${fmtPct(median)}`;
+  }
   for (const b of buckets) {
-    const tr = element("tr", undefined, b.bucket === currentBucket ? "backtest-current-row" : undefined);
-    const byH = new Map((b.horizons || []).map((h) => [h.horizon_days, h]));
-    const h60 = byH.get(60);
-    const h120 = byH.get(120);
-    const h250 = byH.get(250);
-    const label = `${b.bucket} ${b.label}（${b.range_label}）${b.bucket === currentBucket ? " · 当前" : ""}`;
-    const sampleNote = h250
-      ? `${h250.monthly_sampled_observations} 次 / ${h250.non_overlapping_observations} 个`
-      : "—";
-    tr.append(
-      element("td", label),
-      element("td", cellText(h60)),
-      element("td", cellText(h120)),
-      element("td", cellText(h250)),
-      element("td", sampleNote),
-    );
-    tbody.append(tr);
+    const body = table.createTBody();
+    const byDays = new Map((b.horizons || []).map(h=>[h.horizon_days,h]));
+    for (const independent of [false,true]) {
+      const row = body.insertRow();
+      if (b.bucket === currentBucket) row.className = "backtest-current-row";
+      if (!independent) {
+        const label = element("td",b.bucket+" "+b.label+"（"+b.range_label+"）"+(b.bucket===currentBucket?" · 当前":""));
+        label.rowSpan = 2;
+        row.append(label);
+      }
+      row.append(element("td",independent ? "不重叠" : "月度"));
+      for (const days of [60,120,250]) row.append(element("td",format(byDays.get(days),independent)));
+    }
   }
-  table.append(thead, tbody);
   wrap.append(table);
   return wrap;
 }
@@ -328,12 +314,14 @@ export function renderValuationBacktest(section, container, bt) {
   if (bucketTable) {
     frag.append(
       element("h3", "各历史估值分位区间后验持有收益分布"),
-      element("p", "月度采样每 20 交易日取样一次（存在窗口重叠）；右侧另列按完整持有期步长取样的互不重叠窗口数，避免小样本错觉。", "help"),
+      element("p", "每格为胜率（样本数）与收益中位数。月度采样每 20 个交易日取一次，不重叠采样按完整持有期取样。少于 3 个样本时列正收益次数。", "help"),
       bucketTable,
     );
   }
 
   const notes = [];
+  if (bt.price_source) notes.push("行情来源　"+bt.price_source);
+  if (bt.valuation_source) notes.push("估值来源　"+bt.valuation_source);
   if (bt.data_basis_note) notes.push(bt.data_basis_note);
   if (bt.metric_selection_reason) notes.push(`指标选择：${bt.metric_selection_reason}`);
   if (bt.cost_assumptions?.execution_note) notes.push(bt.cost_assumptions.execution_note);

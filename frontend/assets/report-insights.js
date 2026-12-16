@@ -100,7 +100,8 @@ export function reportInsights(a, {showAnnualTable = true} = {}) {
   const wrongModel = financial && Boolean(s.financial_modeling || v.methods?.some(m=>m.name === "dcf"));
   const legacyRates = /US Treasury/.test(inputs.assumption_provenance?.risk_free_rate || "");
   const cny = (s.currency?.quote_currency || raw.quote_currency) === "CNY" && (s.currency?.reporting_currency || raw.reporting_currency) === "CNY";
-  const blocked = wrongModel || !cny || audit.withhold_valuation || ["withheld","blocked"].includes(audit.artifact_status);
+  const blocked = wrongModel || !cny || s.valuation_withheld || v.valuation_withheld
+    || audit.withhold_valuation || ["withheld","blocked"].includes(audit.artifact_status);
   const methods = blocked ? [] : (v.methods || []).filter(m=>finite(m.mid) && m.mid>0);
   const {years,values,growth} = historyData(h);
   const year = years.at(-1);

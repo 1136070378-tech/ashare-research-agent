@@ -1,10 +1,11 @@
+import {beginReport, enableWord, auditSection, printSummary} from "./report-export.js";
 import {reportInsights} from "./report-insights.js?v=2";
 import {buildNarrative, placeSections, reportActions} from "./report-chapters.js?v=8";
 import {additionalSources} from "./report-content.js?v=2";
 import {displayTime, element, focusLabels, detailLabels, message, warningList} from "./shared.js?v=3";
 import {isAshareReport, renderAshareGovernance} from "./report-governance.js?v=2";
-import {renderValueInvestingReview} from "./report-value.js?v=3";
-import {renderValuationBacktest} from "./report-backtest.js?v=3";
+import {renderValueInvestingReview} from "./report-value.js?v=4";
+import {renderValuationBacktest} from "./report-backtest.js?v=4";
 
 const gapLabels = {
   cash_profit_periods_unavailable: "缺少同一财年、同一口径下可配对的经营现金流与净利润。",
@@ -284,6 +285,18 @@ function showContractNotice(byId, structured, warnings) {
 
 
 export function renderReportSupplements(container, artifact) {
+  if (container.id !== "workspace-report-notes") return populateReport(container, artifact);
+  const current = beginReport(container, artifact);
+  if (!current()) return;
+  // The React host starts rendering without awaiting the resulting Promise.
+  return populateReport(container, artifact, current).catch(error => {
+    if (!current()) return;
+    container.textContent = "未能加载研究补充，请刷新报告。";
+    console.error(error);
+  });
+}
+
+async function populateReport(container, artifact, current) {
   const template = document.createElement("template");
   template.innerHTML = `
       <section class="panel wide" id="report-contract-notice" hidden>
@@ -379,6 +392,9 @@ export function renderReportSupplements(container, artifact) {
       content.append(node);
     }
     add(cover, "cover", true);
+    content.append(printSummary(artifact, blocked));
+    add(await auditSection(artifact), "data");
+    if (online && !current()) return;
     add(byId("report-contract-notice"), "thesis", true);
     add(byId("report-focus"), "thesis", true);
     add(comparison, "financial");
@@ -408,6 +424,7 @@ export function renderReportSupplements(container, artifact) {
   container.replaceChildren(content);
   if (online) {
     if (equity) reportActions(artifact,intro);
+    if (chinese) enableWord(artifact, current);
     if (chinese && root) placeSections(root,container);
   }
   if (container.isConnected && typeof window !== "undefined") {
@@ -460,7 +477,7 @@ export async function styleReportExport(html, artifact) {
   const theme = await themeReply.text();
   const printCss = await printReply.text();
   const notes = element("aside", undefined, "workspace-report-supplements report-export-notes");
-  renderReportSupplements(notes, artifact);
+  await renderReportSupplements(notes, artifact);
   let governance = "";
   if (isAshareReport(artifact) && artifact.type === "equity_research") {
     const template = document.createElement("template");

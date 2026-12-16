@@ -197,3 +197,49 @@
     text-decoration: underline;
   }
 }
+
+/* The paper edition uses the same chapter anchors and saved numbers as the web view. */
+.print-summary { display: none; }
+.report-price-audit .audit-alert { color: #923719; background: #fff2e6; }
+.report-price-audit .report-source { overflow-wrap: anywhere; }
+@page {
+  @top-left { content: "A 股公司研究"; font: 9pt "Microsoft YaHei", sans-serif; color: #31556e; }
+  @bottom-right { content: counter(page) "   /   " counter(pages); font: 9pt Arial; color:#31556e; }
+}
+@media print {
+  #word-error { display:none }
+  #root #cover:has(.print-summary) {
+    border-top: 4px solid #194a68;
+    padding-top: 18px !important;
+    break-after: page;
+  }
+  #root .report-cover-title h1 { font-size: 26pt; color: #123550; margin: 20px 0; }
+  #root #cover .print-summary { display: block; margin: 24px 0 0; color:#193952; }
+  .print-summary dl {
+    display: grid;
+    grid-template-columns: repeat(3,minmax(0,1fr));
+    gap: 12px;
+    padding: 14px 18px;
+    background: #edf4f7;
+    border-left: 3px solid #167b7e;
+    margin: 0 0 20px;
+  }
+  .print-summary dt { font-size: 9pt; color: #46657b; }
+  .print-summary dd { margin: 6px 0 0; font-weight:650; font-size:12pt; overflow-wrap:anywhere; }
+  .print-summary p { font-size:10.5pt; line-height:1.65; margin:8px 0; }
+  .print-summary h2 { font-size:12pt; border-top:1px solid #cad9df; margin:22px 0 8px; padding-top:14px; }
+  .print-contents { display:grid; grid-template-columns:1fr 1fr; column-gap:36px; }
+  .print-contents a { padding:6px 0; font-size:10pt; color:#254a66 !important; text-decoration:none; border-bottom:1px solid #edf1f3; }
+  [data-figure]::before { content:attr(data-figure); display:block; font-size:9pt; color:#31556e; padding:4px 10px; }
+  .backtest-table-wrap tbody { break-inside:avoid; }
+  .backtest-table-wrap td { font-variant-numeric:tabular-nums; }
+  #root .backtest-table-wrap :is(td,th) { font-size:8pt; padding:5px 4px; white-space:normal; }
+  .report-price-audit { break-inside:avoid; }
+  #root #overview, #root #ownership, .governance-table-wrap { break-inside:avoid; }
+  #root #data > div:has(.financial-summary), #root .financial-summary { break-inside:avoid; }
+  #root .governance-table-wrap :is(th, td) { padding:4px 8px; font-size:9pt; }
+  #root #ownership { margin-bottom:8px !important; break-after:avoid; }
+  #root footer { margin-top:8px !important; break-before:avoid; }
+  #root [data-testid^="chapter-"] > header { break-after:avoid; }
+  .report-price-audit .report-source { font-size:9pt; }
+}
