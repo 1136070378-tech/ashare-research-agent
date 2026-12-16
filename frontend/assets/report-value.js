@@ -45,7 +45,7 @@ function evidenceTags(ids, registry) {
     const rawVal = String(item.value || "");
     const shortVal = rawVal.length > 52 ? `${rawVal.slice(0, 51)}…` : rawVal;
     const tag = element("span", `${item.label}：${shortVal}`, "value-evidence-chip");
-    const tip = [rawVal, item.source ? `来源：${item.source}` : ""].filter(Boolean).join("｜");
+    const tip = [`${item.label}：${rawVal}`, item.source ? `来源：${item.source}` : ""].filter(Boolean).join("｜");
     if (tip) tag.title = tip;
     wrap.append(tag);
     count++;

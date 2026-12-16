@@ -1,5 +1,5 @@
 import {element as el} from "./shared.js?v=2";
-import {supplementarySections} from "./report-content.js?v=1";
+import {supplementarySections} from "./report-content.js?v=2";
 
 const captions = {
   thesis:"投资判断与风险分析", overview:"业务与经营分析", competitive:"同业比较说明",
@@ -27,7 +27,7 @@ export function buildNarrative(container, artifact, renderMarkdown) {
     index.append(link);
     container.append(detail);
   }
-  if (index.childElementCount) container.append(el("h2","研究补充索引"),index);
+  if (index.childElementCount) container.append(el("h2","研究补充索引","report-index-title"),index);
   const notes = container.querySelector("#analysis-appendix");
   if (notes) {
     notes.removeAttribute("data-destination");
@@ -161,15 +161,13 @@ export function placeSections(root, notes) {
 
 export function reportActions(artifact, intro) {
   const compare=document.getElementById("compare-report"), copy=document.getElementById("copy-summary");
-  const print=document.getElementById("print-report");
-  if (!print) return;
+  if (!copy) return;
   document.title=(artifact.inputs?.raw_data?.company_name || artifact.ticker)+" · 研究报告";
   if (compare) {
     compare.hidden=!artifact.id || new URLSearchParams(location.search).has("legacy");
     if (!compare.hidden) compare.href="/workspace?"+new URLSearchParams({view:"compare",ticker:artifact.ticker,id:artifact.id});
   }
-  print.hidden=false;
-  print.onclick=()=>window.print();
+
   copy.hidden=!intro;
   copy.onclick=async ()=>{
     const text=[document.title,artifact.ticker,...Array.from(intro.querySelectorAll("p:not(.report-source)"),p=>p.textContent)];
@@ -182,16 +180,4 @@ export function reportActions(artifact, intro) {
     } catch { copy.textContent="请手动选择摘要"; }
     setTimeout(()=>copy.textContent="复制摘要",2000);
   };
-}
-
-export function installPrinting() {
-  let closed=[];
-  window.addEventListener("beforeprint",()=>{
-    closed=Array.from(document.querySelectorAll(".workspace-report-supplements details:not([open])"));
-    for (const item of closed) item.open=true;
-  });
-  window.addEventListener("afterprint",()=>{
-    for (const item of closed) item.open=false;
-    closed=[];
-  });
 }
