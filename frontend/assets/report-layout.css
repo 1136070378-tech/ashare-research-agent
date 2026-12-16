@@ -10,6 +10,7 @@ html[data-workspace-report] body {
 .workspace-report-header { flex: none; }
 .workspace-report-header .top-inner { min-height: 56px; max-width: 1300px; }
 .workspace-report-header .brand { font-size: 1rem; }
+.workspace-report-header .header-actions { display: flex; align-items: center; gap: 10px; }
 .workspace-report-scroll { flex: 1; min-height: 0; overflow: auto; }
 .workspace-report-scroll [data-testid="report-toolbar"] {
   backdrop-filter: none !important;

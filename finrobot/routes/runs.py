@@ -702,6 +702,10 @@ async def _run_pipeline_impl(run_id: str, request: Request) -> None:
         # never broke until the next restart's reconciler.
         factories = get_pipeline_factories()
         pipeline = factories[record.pipeline_type](request.app.state.sub_agents)
+        total_steps = pipeline.total_steps_for(
+            research_requirements=record.research_requirements,
+            has_artifact_store=bool(getattr(request.app.state.deps, "artifact_store", None)),
+        )
         await store.update_run(run_id, status="running")
         await _append(
             store,
@@ -710,10 +714,7 @@ async def _run_pipeline_impl(run_id: str, request: Request) -> None:
                 run_id=run_id,
                 pipeline_type=record.pipeline_type,
                 ticker=record.ticker,
-                total_steps=len(pipeline.steps) + int(bool(
-                    record.research_requirements and record.research_requirements.needs_analysis
-                    and pipeline.artifact_builder
-                )),
+                total_steps=total_steps,
             ),
         )
         await _execute_pipeline_run(run_id, request, store, record, pipeline, started)
@@ -857,10 +858,10 @@ async def _execute_pipeline_run(
                     event="step.retry",
                     run_id=run_id,
                     step=step_index,
-                    total=len(pipeline.steps) + int(bool(
-                        record.research_requirements and record.research_requirements.needs_analysis
-                        and pipeline.artifact_builder
-                    )),
+                    total=pipeline.total_steps_for(
+                        research_requirements=record.research_requirements,
+                        has_artifact_store=bool(getattr(request.app.state.deps, "artifact_store", None)),
+                    ),
                     name=name,
                     attempt=attempt,
                     error=safe_error_text(error, limit=500),

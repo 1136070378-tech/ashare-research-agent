@@ -1264,6 +1264,15 @@ def build_equity_research_artifact(
         structured_out, raw_data, result, "report", "data_collection"
     )
 
+    # Attach independently verified supplementary analyses AFTER _report_drift_flag
+    # so backtest NAV/quantile/sample-count leaves cannot dilute the monetary
+    # drift comparison universe. Both still pass through enforce_artifact_contract
+    # (C1-C7) in runner.py before persistence.
+    for supp_key in ("valuation_backtest", "value_investing_review"):
+        supp_val = result.structured_data.get(supp_key)
+        if supp_val is not None:
+            structured_out[supp_key] = _safe_dump(supp_val)
+
     summary_text = _summary_text(result, structured_out, deps)
     # Single-as-of gate: the summary narrative, the frozen market block, and every
     # code-derived price/market-cap must agree (绝不编数字 — never ship two prices

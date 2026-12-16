@@ -1,4 +1,4 @@
-import {element} from "./shared.js?v=2";
+import {element} from "./shared.js?v=3";
 
 const captions = {
   zh: {

@@ -980,6 +980,97 @@ class DataLayer:
             )
         raise ProviderError(f"No QUOTE-capable provider available for {ticker}")
 
+    async def fetch_price_range_payload(
+        self,
+        ticker: str,
+        start: str,
+        end: str,
+        interval: str = "1d",
+        *,
+        adjust: str = "qfq",
+    ) -> tuple[list[PriceBar], dict[str, Any]]:
+        """Fetch arbitrary-range OHLCV bars alongside source & adjustment metadata."""
+
+        async def _fetch() -> dict[str, Any]:
+            last_error: ProviderError | None = None
+            for provider in self._providers:
+                if DataType.PRICE_RANGE not in provider.capabilities():
+                    continue
+                if self._health_gated(provider):
+                    continue
+                try:
+                    fetch_kwargs: dict[str, Any] = {
+                        "start": start,
+                        "end": end,
+                        "interval": interval,
+                    }
+                    if adjust != "qfq":
+                        fetch_kwargs["adjust"] = adjust
+                    result = await provider.fetch(
+                        ticker, DataType.PRICE_RANGE, **fetch_kwargs
+                    )
+                except ProviderError as e:
+                    self._record_provider_failure(provider.name, e)
+                    logger.warning(
+                        f"Provider '{provider.name}' PRICE_RANGE failed for "
+                        f"{ticker} {start}..{end}: {e}"
+                    )
+                    last_error = e
+                    continue
+                payload = dict(result.data) if isinstance(result.data, dict) else {}
+                raw_bars_in = payload.get("bars")
+                validated_bars: list[dict[str, Any]] = []
+                if isinstance(raw_bars_in, list):
+                    for item in raw_bars_in:
+                        try:
+                            validated_bars.append(PriceBar.model_validate(item).model_dump(mode="json"))
+                        except (ValidationError, ValueError, TypeError):
+                            continue
+                if not validated_bars:
+                    err = ProviderError(
+                        f"Provider '{provider.name}' returned no valid PRICE_RANGE bars for "
+                        f"{ticker} {start}..{end}"
+                    )
+                    self._record_provider_failure(provider.name, err)
+                    last_error = err
+                    continue
+                payload["bars"] = validated_bars
+                self._health.record_success(provider.name)
+                if result.warnings:
+                    payload["warnings"] = list(result.warnings)
+                payload.setdefault("source_provider", result.provider)
+                return payload
+            if last_error is not None:
+                raise last_error
+            raise ProviderError(f"No PRICE_RANGE-capable provider available for {ticker}")
+
+        cache_suffix = (
+            f":{start}:{end}:{interval}"
+            if adjust == "qfq"
+            else f":{start}:{end}:{interval}:{adjust}"
+        )
+        data = await cached_fetch(
+            self._cache,
+            DataType.PRICE_RANGE,
+            ticker.upper(),
+            _fetch,
+            cache_key_suffix=cache_suffix,
+            should_cache=lambda d: (
+                isinstance(d, dict)
+                and d.get("adjustment_basis") != "mixed"
+                and bool(d.get("bars"))
+            ),
+        )
+        raw_bars = data.get("bars", []) if isinstance(data, dict) else []
+        bars = [PriceBar.model_validate(b) for b in raw_bars]
+        meta = {
+            "source_provider": data.get("source_provider") if isinstance(data, dict) else None,
+            "adjusted": data.get("adjusted") if isinstance(data, dict) else None,
+            "adjustment_basis": data.get("adjustment_basis") if isinstance(data, dict) else None,
+            "warnings": list(data.get("warnings") or []) if isinstance(data, dict) else [],
+        }
+        return bars, meta
+
     async def fetch_price_range(
         self, ticker: str, start: str, end: str, interval: str = "1d"
     ) -> list[PriceBar]:
@@ -996,41 +1087,8 @@ class DataLayer:
         ``start``/``end`` are ISO dates (``YYYY-MM-DD``); ``end`` is exclusive per
         the underlying providers' conventions.
         """
-
-        async def _fetch() -> dict[str, Any]:
-            last_error: ProviderError | None = None
-            for provider in self._providers:
-                if DataType.PRICE_RANGE not in provider.capabilities():
-                    continue
-                if self._health_gated(provider):
-                    continue
-                try:
-                    result = await provider.fetch(
-                        ticker, DataType.PRICE_RANGE, start=start, end=end, interval=interval
-                    )
-                except ProviderError as e:
-                    self._record_provider_failure(provider.name, e)
-                    logger.warning(
-                        f"Provider '{provider.name}' PRICE_RANGE failed for "
-                        f"{ticker} {start}..{end}: {e}"
-                    )
-                    last_error = e
-                    continue
-                self._health.record_success(provider.name)
-                return result.data
-            if last_error is not None:
-                raise last_error
-            raise ProviderError(f"No PRICE_RANGE-capable provider available for {ticker}")
-
-        data = await cached_fetch(
-            self._cache,
-            DataType.PRICE_RANGE,
-            ticker.upper(),
-            _fetch,
-            cache_key_suffix=f":{start}:{end}:{interval}",
-        )
-        raw_bars = data.get("bars", []) if isinstance(data, dict) else []
-        return [PriceBar.model_validate(b) for b in raw_bars]
+        bars, _ = await self.fetch_price_range_payload(ticker, start, end, interval=interval)
+        return bars
 
     async def fetch_price(self, ticker: str) -> DataResult:
         """Fetch PRICE (current price + ~1y OHLC), caching success and RAISING

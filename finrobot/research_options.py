@@ -13,6 +13,7 @@ class ResearchRequirements(BaseModel):
     detail: Literal["concise", "standard", "detailed"] = "standard"
     focus: list[Focus] = Field(default_factory=list, max_length=5)
     question: str = Field(default="", max_length=1500)
+    value_investing_review: bool = True
 
     @field_validator("question")
     @classmethod

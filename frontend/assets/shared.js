@@ -8,6 +8,7 @@ export const stages = {
   data_collection: "数据采集与校验", catalyst_analysis: "新闻与公告",
   peer_analysis: "同行对比", financial_modeling: "财务建模与估值",
   ownership_governance_analysis: "持股与公司治理", technical_analysis: "历史行情与风险模拟",
+  valuation_backtest: "历史估值与策略回测", value_investing_review: "价值投资四大师审查",
   thesis: "投资逻辑与风险归纳", report: "标准研报整理", focused_research: "基于已取得数据回答关注问题",
 };
 

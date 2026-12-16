@@ -60,6 +60,14 @@ Modifications made in this derivative (2026-12):
 4. Added "news catalysts" and "regulatory filings" report modules.
 5. Added a single-port web deployment entry point (main.py) with an
    access-code gate, plus run-local.sh for local execution.
+6. Added an optional A-share value-investing analysis layer (Decimal rigor
+   precheck, 7-rule quality screen with 3 exemptions, 4-master parallel
+   perspectives, 6-gate checklist, 8-item quick veto red lines, and 5-sentence
+   Mirror Test), adapted in methodology from xbtlin/ai-berkshire
+   (https://github.com/xbtlin/ai-berkshire, MIT License, Copyright © 2026 xbtlin).
+7. Added a deterministic causal A-share historical valuation quantile & T+1
+   strategy backtest engine and REST endpoint, plus zero-dependency A4 PDF
+   print/export layout for local workspace reports.
 
 "FinRobot" and "AI4Finance" are trademarks of AI4Finance Foundation and
 are used here only to truthfully identify the upstream origin of this

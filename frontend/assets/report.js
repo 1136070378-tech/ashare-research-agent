@@ -1,5 +1,7 @@
-import {displayTime, element, focusLabels, detailLabels, message, warningList} from "./shared.js?v=2";
-import {isAshareReport, renderAshareGovernance} from "./report-governance.js?v=1";
+import {displayTime, element, focusLabels, detailLabels, message, warningList} from "./shared.js?v=3";
+import {isAshareReport, renderAshareGovernance} from "./report-governance.js?v=2";
+import {renderValueInvestingReview} from "./report-value.js?v=3";
+import {renderValuationBacktest} from "./report-backtest.js?v=3";
 
 const gapLabels = {
   cash_profit_periods_unavailable: "缺少同一财年、同一口径下可配对的经营现金流与净利润。",
@@ -50,16 +52,20 @@ function tableBlock(lines) {
   const outer = element("div", undefined, "table-scroll");
   const table = element("table");
   const fields = (line) => line.trim().replace(/^\||\|$/g, "").split("|");
+  const thead = element("thead");
+  const tbody = element("tbody");
   for (let i = 0; i < lines.length; i++) {
     if (i === 1) continue;
     const row = element("tr");
     for (const value of fields(lines[i])) {
       const cell = element(i === 0 ? "th" : "td");
+      if (i === 0) cell.scope = "col";
       inline(cell, value.trim());
       row.append(cell);
     }
-    table.append(row);
+    (i === 0 ? thead : tbody).append(row);
   }
+  table.append(thead, tbody);
   outer.append(table);
   return outer;
 }
@@ -239,15 +245,68 @@ function showConsensus(byId, snapshot) {
 }
 
 
+function showContractNotice(byId, structured, warnings) {
+  const section = byId("report-contract-notice");
+  if (!section) return;
+  const isWithheld = structured?.valuation_withheld === true
+    || structured?.valuation_synthesis?.valuation_withheld === true;
+  const contractClauses = (Array.isArray(warnings) ? warnings : [])
+    .map((w) => /^\[CONTRACT\/(C\d+[a-z]?)\]\s+(.+)$/i.exec(String(w || "").trim()))
+    .filter(Boolean);
+  if (!isWithheld && !contractClauses.length) return;
+  const basis = String(structured?.thesis?.price_target_basis || "").trim();
+  const isFairlyValued = /^FAIRLY VALUED/i.test(basis);
+  const summaryNode = byId("report-contract-summary");
+  if (summaryNode) {
+    if (isFairlyValued) {
+      message(summaryNode, "当前股价落在估值合理区间内，本报告暂不锚定单点目标价；方向性判断与区间参考仍保留。");
+    } else if (contractClauses.some((m) => m[1].toLowerCase() === "c1b")) {
+      message(
+        summaryNode,
+        "多方法估值分歧超出 2× 互证上限，输出合同（C1b）已暂缓发布单点目标价；方向性评级保留，正文及附表中的分项估值与区间仅作研究对照。",
+        "warn",
+      );
+    } else if (isWithheld) {
+      message(
+        summaryNode,
+        "本报告已按风控与估值互证规则暂缓发布单点目标价；方向性评级保留，以下估值方法与区间仅作参考，请勿作为单一目标价使用。",
+        "warn",
+      );
+    } else {
+      message(summaryNode, "本报告触发输出合同复核提示，请结合以下说明审慎解读估值结论。", "warn");
+    }
+  }
+  const list = byId("report-contract-list");
+  if (list && contractClauses.length) {
+    warningList(list, contractClauses.map((m) => `[${m[1]}] ${m[2]}`));
+  }
+  section.hidden = false;
+}
+
+
 export function renderReportSupplements(container, artifact) {
   const content = document.getElementById("workspace-report-supplements").content.cloneNode(true);
   const byId = (id) => content.getElementById(id);
   const {meta, outputs} = artifact;
   const {structured} = outputs;
+  showContractNotice(byId, structured, outputs.warnings);
   showFocus(byId, meta);
   showNewsAndAnnouncements(byId, structured.market_announcements, structured.a_share_news, structured.catalyst_analysis);
   showPeers(byId, structured.peer_analysis, structured.a_share_peer_candidates);
   showConsensus(byId, structured.a_share_eps_consensus);
+  const renderErrors = [];
+  try {
+    renderValueInvestingReview(byId("report-value"), byId("value-content"), structured.value_investing_review);
+  } catch (err) {
+    renderErrors.push("价值投资审查");
+    console.error("Failed to render value_investing_review:", err);
+  }
+  try {
+    renderValuationBacktest(byId("report-backtest"), byId("backtest-content"), structured.valuation_backtest);
+  } catch (err) {
+    renderErrors.push("历史估值回测");
+    console.error("Failed to render valuation_backtest:", err);
+  }
   if (outputs.report_markdown) {
     const body = byId("report-body");
     body.lang = meta.language === "en" ? "en" : "zh-CN";
@@ -255,12 +314,34 @@ export function renderReportSupplements(container, artifact) {
     byId("report-transcript").hidden = false;
   }
   container.replaceChildren(content);
+  if (container.isConnected && typeof window !== "undefined") {
+    const rawData = artifact.inputs?.raw_data;
+    const company = typeof rawData?.company_name === "string" ? rawData.company_name.trim() : "";
+    const detail = {
+      ticker: artifact.ticker || "",
+      company,
+      createdAt: meta?.created_at || "",
+      isAShare: isAshareReport(artifact),
+      type: artifact.type || "",
+      renderErrors,
+      hasValueReview: Boolean(structured.value_investing_review),
+      hasBacktest: Boolean(structured.valuation_backtest),
+    };
+    window.__workspaceReportMeta = detail;
+    window.dispatchEvent(new CustomEvent("workspace-report:supplements-ready", {detail}));
+  }
 }
 
+const OFFLINE_PRINT_SCRIPT = `<script>(function(){var s=null;function p(){if(s)return;var d=Array.from(document.querySelectorAll("details"));s=d.map(function(n){return[n,n.open]});d.forEach(function(n){if(!n.hidden&&n.id!=="report-transcript"&&!n.hasAttribute("data-print-skip-auto-open"))n.open=true})}function r(){if(!s)return;s.forEach(function(x){if(x[0].isConnected)x[0].open=x[1]});s=null}window.addEventListener("beforeprint",p);window.addEventListener("afterprint",r)})();</script>`;
+
 export async function styleReportExport(html, artifact) {
-  const reply = await fetch(new URL("report-theme.css?v=2", import.meta.url));
-  if (!reply.ok) throw new Error("无法读取报告导出样式。");
-  const theme = await reply.text();
+  const [themeReply, printReply] = await Promise.all([
+    fetch(new URL("report-theme.css?v=4", import.meta.url)),
+    fetch(new URL("report-print.css?v=3", import.meta.url)).catch(() => ({ok: false})),
+  ]);
+  if (!themeReply.ok) throw new Error("无法读取报告导出样式。");
+  const theme = await themeReply.text();
+  const printCss = printReply.ok ? await printReply.text() : "";
   const notes = element("aside", undefined, "workspace-report-supplements report-export-notes");
   renderReportSupplements(notes, artifact);
   let governance = "";
@@ -270,9 +351,10 @@ export async function styleReportExport(html, artifact) {
     renderAshareGovernance(template.content, artifact);
     governance = template.outerHTML;
   }
+  const combinedCss = printCss ? theme + "\n" + printCss : theme;
   return html
     .replace("<html lang=", "<html data-workspace-report lang=")
     .replace('<meta name="generator" content="FinRobot" />', '<meta name="generator" content="A 股 AI 研报" />')
-    .replace("</head>", () => "<style>" + theme + "</style></head>")
-    .replace('<div id="root"></div>', () => '<div id="root"></div>' + governance + notes.outerHTML);
+    .replace("</head>", () => "<style>" + combinedCss + "</style></head>")
+    .replace('<div id="root"></div>', () => '<div id="root"></div>' + governance + notes.outerHTML + OFFLINE_PRINT_SCRIPT);
 }
