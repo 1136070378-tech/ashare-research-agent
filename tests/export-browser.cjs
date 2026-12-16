@@ -37,11 +37,21 @@ async function run(browser) {
   await page.route("**/*",route=>{
     const {pathname:p} = new URL(route.request().url());
     const file = p==="/workspace/report"?"frontend/report.html":
+      p==="/workspace/research"?"frontend/research.html":
       p.startsWith("/workspace-assets/")?"frontend/assets/"+p.slice(18):
       p.startsWith("/assets/")?"static"+p:null;
     if(file && fs.existsSync(file))return route.fulfill({path:file});
     if (p.startsWith("/api/local/reports/") && process.env.EXPORT_TEST_PORT) {
       return route.continue({url:"http://127.0.0.1:"+process.env.EXPORT_TEST_PORT+p});
+    }
+    if(p==="/api/local/research/reports"){
+      const row=(id,day,security="600519.SS")=>({
+        id,day,security,code:security.slice(0,6),ticker:security,time:day+"T16:00:00+08:00",
+      });
+      return route.fulfill({json:{more:false,items:[
+        row(artifact.id,"2025-06-01"),row("same-day","2025-06-01"),row("later","2025-06-03"),
+        row("other-exchange","2025-06-03","600519.SZ"),row("other","2025-06-03","000123.SZ"),
+      ]}});
     }
     if(p==="/api/artifacts/"+artifact.id)return route.fulfill({json:artifact});
     return route.fulfill({json:p.includes("/timeline")?[]:{}});
@@ -69,6 +79,9 @@ async function run(browser) {
   const reopened = await print(offline,"offline");
   assert.deepEqual(errors,[]);
   assert.ok(await page.locator("#compare-report").isVisible());
+  const follow = page.locator("#follow-report");
+  assert.ok(await follow.isVisible());
+  assert.equal(await follow.getAttribute("href"),"/workspace/research?id="+encodeURIComponent(artifact.id));
   assert.ok(await page.locator("#copy-summary").isVisible());
   assert.equal(buttons.filter(s=>s.includes("PDF")).length,1);
   assert.equal(before,after);
@@ -79,6 +92,22 @@ async function run(browser) {
     assert.equal(result.markers.length,5);
     assert.ok(result.charts.every(([w,h])=>w>0 && h>0));
   }
+  // Only a later local day for the same listing may be compared. A previous
+  // manual confirmation or actual value must never move to a different pair.
+  await page.goto(new URL(await follow.getAttribute("href"),page.url()).href);
+  await page.waitForFunction(id=>document.getElementById("report-picker")?.value===id,artifact.id);
+  await page.click('[data-panel="review"]');
+  assert.deepEqual(await page.locator("#later option").evaluateAll(opts=>opts.map(o=>o.value)),["","later"]);
+  await page.selectOption("#later","later");
+  await page.selectOption("#basis","营业收入");
+  await page.selectOption("#later","");
+  assert.equal(await page.inputValue("#basis"),"");
+  await page.click("#add-record");
+  await page.fill('[name="value"]',"123");
+  await page.selectOption("#report-picker","other");
+  assert.equal(await page.locator("#records .record").count(),0);
+  assert.equal(await page.inputValue("#code"),"000123");
+  assert.deepEqual(errors,[]);
 }
 (async()=>{
  const browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||undefined,headless:true});

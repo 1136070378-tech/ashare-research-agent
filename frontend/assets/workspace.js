@@ -34,6 +34,7 @@ function openCompare() {
   byId("compare-query").focus();
 }
 byId("nav-compare").addEventListener("click", openCompare);
+byId("nav-followup").addEventListener("click", () => location.assign("/workspace/research"));
 byId("quick-compare").addEventListener("click", openCompare);
 byId("question-options").addEventListener("toggle", (event) => {
   byId("question-presets").hidden = !event.target.open;
