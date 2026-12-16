@@ -20,6 +20,12 @@ export function beginReport(container, artifact) {
   const current = () => activeRender === current && container.isConnected &&
     route === location.pathname + location.search;
   activeRender = current;
+  const follow = document.getElementById("follow-report");
+  if (follow) {
+    const key = params.get("legacy") === "1" || id === "workspace-legacy" ? "workspace-legacy" : artifact.id;
+    follow.hidden = !key || !/^((?:SH|SS|BJ|SZ)\.?)?\d{6}(?:\.(?:SH|SS|BJ|SZ))?$/i.test(artifact.ticker || "");
+    if (!follow.hidden) follow.href = "/workspace/research?id=" + encodeURIComponent(key);
+  }
   for (const key of ["copy-summary", "compare-report", "export-word", "word-error"]) {
     const item = document.getElementById(key);
     if (item) {
