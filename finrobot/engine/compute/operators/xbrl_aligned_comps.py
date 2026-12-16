@@ -215,8 +215,16 @@ async def build_xbrl_aligned_company(
         and mcap > 0
     ):
         target_pb = mcap / (bvps * shares)
+    from finrobot.engine.primitives.industry import is_balance_sheet_financial
+
     base = CompanyFinancials(
         ticker=ticker.upper(),
+        name=financial_data.company_name,
+        financial_sector=is_balance_sheet_financial(
+            financial_data.market.industry, financial_data.market.sector
+        ),
+        period_basis=financial_data.provenance.period_basis if financial_data.provenance else None,
+        period_end=financial_data.fiscal_period_end,
         revenue=financial_data.income.revenue,
         ebitda=financial_data.income.ebitda,
         net_income=financial_data.income.net_income,

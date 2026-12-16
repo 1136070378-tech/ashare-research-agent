@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
 from uvicorn import Server
 
+from frontend.comparison import CompareRequest, compare
 from finrobot.artifact.models import Artifact
 from finrobot.engine.data.interface import ProviderError
 from finrobot.engine.data.providers.eastmoney_provider import (
@@ -80,6 +81,7 @@ async def workspace() -> FileResponse:
 
 @router.get("/workspace/report", include_in_schema=False)
 async def report() -> FileResponse:
+    # Old bookmarks with ?view=full resolve to the same interactive document.
     return FileResponse(DIRECTORY / "report.html")
 
 
@@ -124,6 +126,11 @@ def _security(ticker: str) -> dict:
     if info is None or not info["code"].isascii():
         raise HTTPException(status_code=400, detail="请输入六位股票代码，可带 .SH、.SS、.SZ 或 .BJ 后缀。")
     return info
+
+
+@router.post("/api/local/compare")
+async def compare_stocks(request: Request, body: CompareRequest) -> dict:
+    return await compare(body, request.app.state.artifact_store)
 
 
 @router.get("/api/local/security")

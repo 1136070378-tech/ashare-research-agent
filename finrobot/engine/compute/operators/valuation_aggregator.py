@@ -45,14 +45,6 @@ from finrobot.engine.models.financial import (
 )
 from finrobot.engine.models.valuation_thresholds import SPONSOR_IRR_HURDLE
 
-_DCF_BAND_WIDTH = 0.20
-"""Default ±20% band around DCFResult.implied_price when monte carlo is absent.
-
-The DCF pipeline today does not persist a P10–P90 monte-carlo range on
-DCFResult, so we approximate the implied band with the same ±20% rule used
-historically by build_valuation_synthesis. When monte carlo lands the
-``low`` / ``high`` come from real P10 / P90 percentiles.
-"""
 
 _DDM_BAND_WIDTH = 0.15
 _RI_BAND_WIDTH = 0.15
@@ -454,7 +446,7 @@ def _dcf_method(dcf: DCFResult | None) -> ValuationMethodRange | None:
     if dcf is None or dcf.implied_price <= 0:
         return None
     mid = dcf.implied_price
-    low, high, source = _dcf_band(mid)
+    low, high, source = _dcf_band(dcf)
     return ValuationMethodRange(
         method="dcf",
         method_type="valuation",
@@ -495,19 +487,33 @@ def _dcf_assumptions(dcf: DCFResult) -> str:
     return f"WACC {dcf.wacc:.1%} · {growth} · β{dcf.inputs.beta:.2f}"
 
 
-def _dcf_band(mid: float) -> tuple[float, float, str]:
-    """A flat ±20% band around the DCF implied price.
+def _dcf_band(dcf: DCFResult) -> tuple[float, float, str]:
+    """Use the nearest simultaneous discount/growth shocks on the actual grid."""
+    import math
 
-    This is a deterministic placeholder spread, NOT a modelled distribution: no
-    Monte Carlo P10/P90 is ever wired into the pipeline (sensitivity_table only
-    ever holds the WACC×TG grid), so the band carries no real probability mass.
-    The source label says so explicitly to avoid implying false precision on the
-    Football Field chart.
-    """
-    return (
-        mid * (1 - _DCF_BAND_WIDTH),
-        mid * (1 + _DCF_BAND_WIDTH),
-        "implied_price ± 20% (placeholder band, not a real distribution)",
+    grid = dcf.sensitivity_table or {}
+    rates, growths = grid.get("wacc_values", []), grid.get("tg_values", [])
+    mid = dcf.implied_price
+    points = []
+    for rate, row in zip(rates, grid.get("implied_prices", [])):
+        for growth, value in zip(growths, row):
+            if not all(isinstance(x, (float, int)) and math.isfinite(x) for x in (rate, growth, value)):
+                continue
+            if value > 0 and rate > growth:
+                points.append((rate, growth, value))
+    w, g = dcf.wacc, dcf.inputs.terminal_growth_rate
+    def shock(direction: int):
+        return min(
+            (p for p in points if direction * (p[0] - w) > 0.0001
+             and direction * (g - p[1]) > 0.0001 and direction * (mid - p[2]) > 0),
+            key=lambda p: abs(p[0] - w) + abs(p[1] - g), default=None,
+        )
+    low, high = shock(1), shock(-1)
+    if not low or not high:
+        return mid, mid, "DCF base only; insufficient valid sensitivity scenarios"
+    return low[2], high[2], (
+        f"DCF scenarios (WACC / g): {low[0]:.2%} / {low[1]:.2%} to "
+        f"{high[0]:.2%} / {high[1]:.2%}; not a probability interval"
     )
 
 

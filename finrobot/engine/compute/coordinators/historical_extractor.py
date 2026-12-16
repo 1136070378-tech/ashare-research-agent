@@ -212,6 +212,8 @@ def _build_from_yearly(
     capex_list: list[float] = []
     nwc_change_list: list[float] = []
     equity_list: list[float | None] = []
+    missing_amounts: list[list[str]] = []
+    roe: list[float | None] = []
 
     for _fy_str, year, data in rows:
         # Raw (None when the provider omitted the row) drives the margins below
@@ -231,13 +233,19 @@ def _build_from_yearly(
         sga = raw_sga or 0.0
 
         rev_positive = rev > 0
+        missing_amounts.append([k for k in (
+            "revenue", "operating_income", "net_income", "operating_cash_flow", "capital_expenditure"
+        ) if _safe_float(data.get(k)) is None])
+        roe.append(_safe_float(data.get("return_on_equity")))
         years_list.append(year)
         revenue_list.append(rev)
         # cogs / gross_profit propagate None when the provider omits gross_profit
         # (no-COGS businesses like banks) — never fabricate cogs = revenue − 0,
         # which would render a bank's COGS as its full revenue.
         gp_list.append(raw_gp)
-        gross_margin_list.append(raw_gp / rev if (raw_gp is not None and rev_positive) else None)
+        gross_margin_list.append(
+            raw_gp / rev if raw_gp is not None and rev_positive else _safe_float(data.get("gross_margin"))
+        )
         cogs_list.append(rev - raw_gp if raw_gp is not None else None)
         ebitda_list.append(ebitda)
         ebitda_margin_list.append(
@@ -317,6 +325,8 @@ def _build_from_yearly(
         capital_expenditure=capex_list,
         change_in_working_capital=nwc_change_list,
         shareholders_equity=equity_list,
+        missing_amounts=missing_amounts,
+        return_on_equity=roe,
     )
 
 

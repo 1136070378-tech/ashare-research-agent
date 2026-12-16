@@ -26,7 +26,7 @@ from typing import Final
 
 from finrobot.engine.compute.operators.wacc import adjust_beta_blume
 from finrobot.engine.data.ashare import money_compact
-from finrobot.engine.primitives.industry import commodity_cyclical_basis, is_bank
+from finrobot.engine.primitives.industry import commodity_cyclical_basis, is_bank, is_balance_sheet_financial
 from finrobot.engine.data.industry_defaults import (
     IndustryDefault,
     get_industry_default,
@@ -335,13 +335,22 @@ def _effective_tax_rate(income_tax_expense: float | None, net_income: float | No
 # ---------------------------------------------------------------------------
 
 
+def recent_annual_growth(history: HistoricalMetrics) -> list[float]:
+    """Avoid extrapolating one exceptional base year or bridging missing years."""
+    pairs = sorted(zip(history.years, history.revenue))[-4:]
+    return [
+        b / a - 1 for (year, a), (next_year, b) in zip(pairs, pairs[1:])
+        if next_year == year + 1 and a and b and a > 0 and b > 0 and math.isfinite(a) and math.isfinite(b)
+    ]
+
+
 def seed_dcf_inputs(
     financials: FinancialData,
     historical: HistoricalMetrics,
     *,
-    risk_free_rate: float = DEFAULT_RISK_FREE_RATE,
-    equity_risk_premium: float = DEFAULT_EQUITY_RISK_PREMIUM,
-    terminal_growth_rate: float = DEFAULT_TERMINAL_GROWTH,
+    risk_free_rate: float | None = None,
+    equity_risk_premium: float | None = None,
+    terminal_growth_rate: float | None = None,
     projection_years: int = DEFAULT_PROJECTION_YEARS,
     forward_growth: list[float] | None = None,
     cyclical: bool = False,
@@ -392,8 +401,17 @@ def seed_dcf_inputs(
         DCFInputs ready to pass to ``calculate_dcf``. The ``da_pct_revenue``
         field is *always* non-None — industry fallback guarantees it.
     """
+    from finrobot.engine.data.ashare import is_a_share
+    from finrobot.engine.compute.operators.market_assumptions import resolve_rates
+
+    ashare = is_a_share(financials.ticker)
+    if ashare and is_balance_sheet_financial(financials.market.industry, financials.market.sector):
+        raise ValueError("银行和保险公司不适用通用企业现金流折现模型。")
     industry: IndustryDefault = get_industry_default(financials.market.industry)
-    prov: dict[str, str] = {}
+    risk_free_rate, equity_risk_premium, terminal_growth_rate, prov = resolve_rates(
+        ashare, (risk_free_rate, equity_risk_premium, terminal_growth_rate),
+        (DEFAULT_RISK_FREE_RATE, DEFAULT_EQUITY_RISK_PREMIUM, DEFAULT_TERMINAL_GROWTH),
+    )
 
     # Through-cycle window for a cyclical (full peak→trough→recovery), trailing-3y
     # for everyone else. Drives the EBITDA-margin / CapEx% / D&A% medians below; the
@@ -543,7 +561,15 @@ def seed_dcf_inputs(
             f"analyst consensus FY1-{n_consensus} growth {consensus_pct}, "
             f"then linear fade to terminal {terminal_growth_rate:.1%}{ntm_note}"
         )
-    elif has_real_cagr:
+    elif ashare and (recent := recent_annual_growth(historical)):
+        base_growth = max(_GROWTH_FLOOR, min(statistics.median(recent), _GROWTH_CAP))
+        growth_schedule = _decay_growth_schedule(base_growth, terminal_growth_rate, projection_years)
+        path = "线性回落至永续增长率" if base_growth > terminal_growth_rate else "预测期内持平"
+        prov["revenue_growth_rates"] = (
+            f"无可用一致预期，最近 {len(recent)} 个有效年度同比增速中位数为 {statistics.median(recent):.1%}，"
+            f"首年按 {base_growth:.1%} 建模，{path}。"
+        )
+    elif has_real_cagr and not ashare:
         assert cagr is not None  # narrowing for mypy
         # Floor at -20%/yr (severe-but-bounded decline), cap at +40%. The old
         # floor of 0.0 silently FORCED every structurally-declining firm to a
@@ -864,6 +890,10 @@ def seed_dcf_inputs(
         else:
             tax_reason = f"{industry.industry} industry effective tax rate — no usable tax line in filing / pretax is negative"
 
+    if ashare and company_tax is None:
+        chosen_tax = 0.25
+        tax_reason = "缺少可用的有效税率，使用 25% 情景假设"
+
     # Step 2 — apply the modelling band [DCF_TAX_RATE_FLOOR, DCF_TAX_RATE_CAP] that
     # the DCF actually uses, and build provenance from the CLAMPED value, disclosing
     # the floor/cap when it binds. This is the same point where DCFInputs is later
@@ -899,6 +929,8 @@ def seed_dcf_inputs(
     # the dcf-recall red line.
     _bank = is_bank(industry=financials.market.industry, sector=financials.market.sector)
     beta_proxy, beta_proxy_label = _bank_beta_proxy(industry, is_bank_issuer=_bank)
+    if ashare:
+        beta_proxy, beta_proxy_label = 1.0, "A 股缺少可靠的个股 Beta，采用市场中性情景值"
     raw_beta, beta_source = _pick_with_provenance(
         ticker_value=financials.market.beta,
         ticker_label="provider-reported 5y beta",
@@ -954,8 +986,8 @@ def seed_dcf_inputs(
         else:
             prov["cost_of_debt"] = f"{cost_of_debt:.1%} (latest interest expense / total debt)"
     else:
-        cost_of_debt = DEFAULT_COST_OF_DEBT
-        prov["cost_of_debt"] = f"{cost_of_debt:.1%} (investment-grade corporate-bond benchmark)"
+        cost_of_debt = 0.04 if ashare else DEFAULT_COST_OF_DEBT
+        prov["cost_of_debt"] = ("4%（人民币债务成本情景假设）" if ashare else f"{cost_of_debt:.1%} (investment-grade corporate-bond benchmark)")
 
     # Debt ratio: from current market cap + total debt.
     market_cap = financials.market.market_cap if financials.market else 0
@@ -969,9 +1001,7 @@ def seed_dcf_inputs(
         debt_ratio = industry.debt_ratio
         prov["debt_ratio"] = f"{debt_ratio:.1%} ({industry.industry} industry D/(D+E))"
 
-    prov["risk_free_rate"] = f"{risk_free_rate:.1%} (current 10Y US Treasury yield)"
-    prov["equity_risk_premium"] = f"{equity_risk_premium:.1%} (Damodaran implied ERP)"
-    prov["terminal_growth_rate"] = f"{terminal_growth_rate:.1%} (long-run US nominal GDP growth)"
+
 
     # ----- Balance items ----------------------------------------------------
     shares_outstanding = financials.market.shares_outstanding

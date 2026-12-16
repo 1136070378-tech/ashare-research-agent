@@ -275,7 +275,9 @@ def calculate_multiples(company: CompanyFinancials) -> CompanyFinancials:
     # assuming zero — mirrors extract_financial_data's target path and keeps a
     # debt/cash-less peer out of the EV/EBITDA and EV/Revenue medians instead of
     # contributing an EV=market_cap artifact.
-    if result.total_debt is not None and result.total_cash is not None:
+    if result.financial_sector:
+        result.enterprise_value = result.ev_ebitda = result.ev_revenue = None
+    elif result.total_debt is not None and result.total_cash is not None:
         ev = calculate_ev(
             result.market_cap,
             result.total_debt,
@@ -368,6 +370,9 @@ def calculate_core_pe(comps: PeerComps) -> PeerComps:
 
     # Pass 2 — assign each row its rate, NOPAT, and core P/E.
     def _apply(c: CompanyFinancials, *, is_target: bool = False) -> None:
+        if c.financial_sector:
+            c.core_net_income = c.core_pe_ratio = None
+            return
         own = _effective_tax_rate(c.net_income, c.income_tax_expense)
         in_band = own is not None and CORE_TAX_RATE_MIN <= own <= CORE_TAX_RATE_MAX
         rate = own if (own is not None and in_band) else fallback_rate

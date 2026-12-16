@@ -356,6 +356,9 @@ def extract_financial_data(
             shares_outstanding=shares,
             current_price=current_price,
             pe_ratio=pe_ratio,
+            quote_date=fin.quote_date,
+            quote_pe_ttm=fin.quote_pe_ttm,
+            quote_pb_mrq=fin.quote_pb_mrq,
             price_52w_high=high_52w,
             price_52w_low=low_52w,
             # Same canonical PRICE object the 52w high/low above derive from —
@@ -476,6 +479,9 @@ def extract_company_financials(fin: NormalizedFinancials) -> CompanyFinancials:
     return CompanyFinancials(
         ticker=ticker,
         name=fin.company_name,
+        financial_sector=is_balance_sheet_financial(fin.industry, fin.sector),
+        period_basis=fin.period_basis,
+        period_end=fin.period_end,
         revenue=revenue,
         # None ≠ 0: propagate a missing figure as None so the affected multiple is
         # withheld (data unavailable) rather than computed against a fabricated 0.

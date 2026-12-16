@@ -87,6 +87,14 @@ def _is_number(v: object) -> bool:
     return isinstance(v, Real) and not isinstance(v, bool)
 
 
+def _different_periods(p: dict, s: dict) -> bool:
+    if "annual" not in (p.get("period_basis"), s.get("period_basis")):
+        return False
+    def period(row: dict) -> tuple:
+        return row.get("period_basis"), str(row.get("date") or row.get("fiscal_year") or row.get("report_date") or "")[:10]
+    return period(p) != period(s) or not period(p)[1]
+
+
 def cross_validate(primary: DataResult, secondary: DataResult) -> list[str]:
     """Compare two financials DataResults for the same ticker.
 
@@ -106,7 +114,17 @@ def cross_validate(primary: DataResult, secondary: DataResult) -> list[str]:
             f"— cross-validation skipped"
         ]
 
+    unmatched = _different_periods(p, s)
+    if unmatched:
+        warnings.append("两家来源的财报期间不同或不明，未交叉比较营收、利润与现金。")
+    different_earnings = p.get("net_income_basis") != s.get("net_income_basis")
+    if different_earnings and not unmatched:
+        warnings.append("净利润归属口径不同或未标注，未对两家来源的净利润做差异判断。")
     for field, tolerance in _RELATIVE_FIELDS.items():
+        if field == "net_income" and different_earnings:
+            continue
+        if unmatched and field in {"revenue", "net_income", "total_cash"}:
+            continue
         pv, sv = p.get(field), s.get(field)
         if pv is None or sv is None:
             continue
@@ -334,10 +352,12 @@ def key_field_divergences(primary: DataResult, secondary: DataResult) -> list[st
     """
     diverged: list[str] = []
     p, s = primary.data, secondary.data
-    if not s:
+    if not s or _different_periods(p, s):
         return diverged
 
     for field in _KEY_FIELDS:
+        if field == "net_income" and p.get("net_income_basis") != s.get("net_income_basis"):
+            continue
         tolerance = _RELATIVE_FIELDS[field]
         pv, sv = p.get(field), s.get(field)
         if pv is None or sv is None:
