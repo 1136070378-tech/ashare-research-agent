@@ -1,0 +1,810 @@
+{
+  "id": "art_2026_mock_600519",
+  "ticker": "600519.SH",
+  "type": "equity_research",
+  "cross_tickers": [],
+  "inputs": {
+    "data_source": "eastmoney",
+    "data_fetched_at": "2026-12-15T08:00:00Z",
+    "raw_data": {
+      "market": {
+        "current_price": 100,
+        "price_52w_high": 150,
+        "price_52w_low": 70,
+        "beta": 1.1,
+        "market_cap": 100000000000,
+        "pe_ratio": 20
+      },
+      "ticker": "600519.SH",
+      "company_name": "模拟酒业（虚构样张）",
+      "quote_currency": "CNY",
+      "reporting_currency": "CNY"
+    }
+  },
+  "outputs": {
+    "structured": {
+      "value_investing_review": {
+        "overall_verdict": "grey_zone",
+        "composite_score": 3,
+        "composite_denominator": 4,
+        "masters_total": 4,
+        "info_richness_grade": "B",
+        "one_line_verdict": "虚构测试样本，仅验证导出效果。四个视角均为模拟分析，不代表本人观点。",
+        "decimal_rigor": {
+          "market_cap_note": "模拟数据，仅测试市值与估值口径的展示。",
+          "pe_ttm": "20.00x",
+          "earnings_yield_pct": "5.00%",
+          "pb_mrq": "4.00x"
+        },
+        "evidence_registry": {
+          "E7": {
+            "id": "E7",
+            "label": "经销库存跟踪",
+            "value": "模拟调研显示，渠道库存下降主要来自发货放缓，尚无证据说明终端需求持续改善。若下季度经销商应收款增加，需重新评估渠道现金回收。证据末尾 E7",
+            "period": "2025年第四季度",
+            "source": "模拟调研纪要第17页"
+          },
+          "E2": {
+            "id": "E2",
+            "label": "估值对照",
+            "value": "模拟现价 100 元，模拟目标价 180 元",
+            "period": "测试时点",
+            "source": "模拟估值快照第3页"
+          },
+          "rigor.pe_ttm": {
+            "id": "rigor.pe_ttm",
+            "label": "市盈率",
+            "value": "20.00x",
+            "period": "TTM",
+            "source": "数据源估值快照（非独立重算）"
+          },
+          "rigor.pb_mrq": {
+            "id": "rigor.pb_mrq",
+            "label": "市净率 PB（年报 BVPS 估算）",
+            "value": "4.00x",
+            "period": "2025",
+            "source": "年报 BVPS 估算（非 MRQ）"
+          }
+        },
+        "perspectives": [
+          {
+            "master_name": "段永平",
+            "dimension": "生意模式",
+            "core_judgment": "渠道去库存的原因尚不明确。",
+            "verdict": "grey_zone",
+            "score": 3,
+            "key_points": [
+              {
+                "text": "发货节奏变化会影响短期库存。",
+                "evidence_ids": [
+                  "E7"
+                ]
+              }
+            ]
+          },
+          {
+            "master_name": "巴菲特",
+            "dimension": "财务质量",
+            "core_judgment": "现价对应的估值依赖盈利质量。",
+            "verdict": "grey_zone",
+            "score": 3,
+            "key_points": [
+              {
+                "text": "核对利润与现金流的匹配程度。",
+                "evidence_ids": [
+                  "rigor.pe_ttm"
+                ]
+              }
+            ]
+          },
+          {
+            "master_name": "芒格",
+            "dimension": "逆向推演",
+            "core_judgment": "账面价值口径可能滞后。",
+            "verdict": "grey_zone",
+            "score": 3,
+            "key_points": [
+              {
+                "text": "年报净资产无法反映后续季度变化。",
+                "evidence_ids": [
+                  "rigor.pb_mrq"
+                ]
+              }
+            ]
+          },
+          {
+            "master_name": "李录",
+            "dimension": "风险识别",
+            "core_judgment": "估值对长期增长假设敏感。",
+            "verdict": "grey_zone",
+            "score": 3,
+            "key_points": [
+              {
+                "text": "比较基准与下行情景的估值差异。",
+                "evidence_ids": [
+                  "E2"
+                ]
+              }
+            ]
+          }
+        ],
+        "key_tensions": [
+          {
+            "topic": "库存变化",
+            "sides": "渠道库存下降可能来自发货减少，也可能来自终端需求增强",
+            "implication": "需要交叉核对动销数据",
+            "evidence_ids": [
+              "E7"
+            ]
+          }
+        ],
+        "warnings": [
+          "以上所有数字与情节均虚构，仅供导出测试。"
+        ]
+      },
+      "valuation_backtest": {
+        "available": true,
+        "ticker": "600519.SH",
+        "metric_used": "pe_ttm",
+        "evaluation_start": "2022-01-04",
+        "evaluation_end": "2025-12-31",
+        "evaluated_days": 961,
+        "valuation_as_of": "2025-12-31",
+        "return_series_end": "2025-12-31",
+        "adjustment_basis": "total_return",
+        "current_multiple": 20,
+        "current_quantile": 0.18,
+        "current_bucket": "Q1",
+        "current_zone_summary": "虚构回测。当前分位 Q1，所有历史收益均为排版测试数据。",
+        "price_source": "模拟行情源 P8",
+        "valuation_source": "模拟估值源 V9",
+        "lookback_days": 756,
+        "min_warmup_days": 250,
+        "curve": [
+          {
+            "strategy_nav": 1,
+            "buy_hold_nav": 1,
+            "trade_date": "2022-01-04",
+            "session_index": 0,
+            "in_position": true
+          },
+          {
+            "strategy_nav": 1.03,
+            "buy_hold_nav": 1.03,
+            "trade_date": "2022-05-05",
+            "session_index": 80,
+            "in_position": true
+          },
+          {
+            "strategy_nav": 1.09,
+            "buy_hold_nav": 1.09,
+            "trade_date": "2022-09-01",
+            "session_index": 160,
+            "in_position": true
+          },
+          {
+            "strategy_nav": 1.05,
+            "buy_hold_nav": 1.05,
+            "trade_date": "2023-01-03",
+            "session_index": 240,
+            "in_position": true
+          },
+          {
+            "strategy_nav": 1.12,
+            "buy_hold_nav": 1.12,
+            "trade_date": "2023-05-04",
+            "session_index": 320,
+            "in_position": false
+          },
+          {
+            "strategy_nav": 1.12,
+            "buy_hold_nav": 1.02,
+            "trade_date": "2023-09-01",
+            "session_index": 400,
+            "in_position": false
+          },
+          {
+            "strategy_nav": 1.12,
+            "buy_hold_nav": 0.98,
+            "trade_date": "2024-01-02",
+            "session_index": 480,
+            "in_position": false
+          },
+          {
+            "strategy_nav": 1.12,
+            "buy_hold_nav": 0.93,
+            "trade_date": "2024-05-06",
+            "session_index": 560,
+            "in_position": true
+          },
+          {
+            "strategy_nav": 1.18,
+            "buy_hold_nav": 0.98,
+            "trade_date": "2024-09-02",
+            "session_index": 640,
+            "in_position": true
+          },
+          {
+            "strategy_nav": 1.23,
+            "buy_hold_nav": 1.02,
+            "trade_date": "2025-01-02",
+            "session_index": 720,
+            "in_position": true
+          },
+          {
+            "strategy_nav": 1.19,
+            "buy_hold_nav": 0.99,
+            "trade_date": "2025-05-06",
+            "session_index": 800,
+            "in_position": true
+          },
+          {
+            "strategy_nav": 1.24,
+            "buy_hold_nav": 1.03,
+            "trade_date": "2025-09-01",
+            "session_index": 880,
+            "in_position": false
+          },
+          {
+            "strategy_nav": 1.24,
+            "buy_hold_nav": 1.08,
+            "trade_date": "2025-12-31",
+            "session_index": 960,
+            "in_position": false
+          }
+        ],
+        "strategy": {
+          "total_return": 0.24,
+          "annualized_return": 0.055,
+          "max_drawdown": -0.037,
+          "sharpe_ratio": 0.74,
+          "time_in_market_pct": 0.667,
+          "completed_trades": 2,
+          "trade_win_rate": 1
+        },
+        "buy_hold": {
+          "total_return": 0.08,
+          "annualized_return": 0.0194,
+          "max_drawdown": -0.17,
+          "sharpe_ratio": -0.01
+        },
+        "buckets": [
+          {
+            "bucket": "Q1",
+            "label": "低估值",
+            "range_label": "0%–25%",
+            "horizons": [
+              {
+                "horizon_days": 60,
+                "monthly_sampled_observations": 11,
+                "positive_count_monthly": 7,
+                "win_rate_monthly": 0.6363636363636364,
+                "median_return_monthly": 0.02,
+                "non_overlapping_observations": 4,
+                "win_rate_non_overlapping": 0.5,
+                "median_return_non_overlapping": 0.014
+              },
+              {
+                "horizon_days": 120,
+                "monthly_sampled_observations": 10,
+                "positive_count_monthly": 7,
+                "win_rate_monthly": 0.7,
+                "median_return_monthly": 0.04,
+                "non_overlapping_observations": 2,
+                "win_rate_non_overlapping": 0.5,
+                "median_return_non_overlapping": 0.014
+              },
+              {
+                "horizon_days": 250,
+                "monthly_sampled_observations": 9,
+                "positive_count_monthly": 7,
+                "win_rate_monthly": 0.7777777777777778,
+                "median_return_monthly": 0.06,
+                "non_overlapping_observations": 1,
+                "win_rate_non_overlapping": 1,
+                "median_return_non_overlapping": 0.014
+              }
+            ]
+          },
+          {
+            "bucket": "Q2",
+            "label": "偏低",
+            "range_label": "25%–50%",
+            "horizons": [
+              {
+                "horizon_days": 60,
+                "monthly_sampled_observations": 11,
+                "positive_count_monthly": 6,
+                "win_rate_monthly": 0.5454545454545454,
+                "median_return_monthly": 0.01,
+                "non_overlapping_observations": 4,
+                "win_rate_non_overlapping": 0.5,
+                "median_return_non_overlapping": 0.032
+              },
+              {
+                "horizon_days": 120,
+                "monthly_sampled_observations": 10,
+                "positive_count_monthly": 6,
+                "win_rate_monthly": 0.6,
+                "median_return_monthly": 0.02,
+                "non_overlapping_observations": 2,
+                "win_rate_non_overlapping": 0.5,
+                "median_return_non_overlapping": 0.032
+              },
+              {
+                "horizon_days": 250,
+                "monthly_sampled_observations": 9,
+                "positive_count_monthly": 6,
+                "win_rate_monthly": 0.6666666666666666,
+                "median_return_monthly": 0.03,
+                "non_overlapping_observations": 1,
+                "win_rate_non_overlapping": 1,
+                "median_return_non_overlapping": 0.032
+              }
+            ]
+          },
+          {
+            "bucket": "Q3",
+            "label": "偏高",
+            "range_label": "50%–75%",
+            "horizons": [
+              {
+                "horizon_days": 60,
+                "monthly_sampled_observations": 11,
+                "positive_count_monthly": 5,
+                "win_rate_monthly": 0.45454545454545453,
+                "median_return_monthly": 0,
+                "non_overlapping_observations": 4,
+                "win_rate_non_overlapping": 0.5,
+                "median_return_non_overlapping": 0.051
+              },
+              {
+                "horizon_days": 120,
+                "monthly_sampled_observations": 10,
+                "positive_count_monthly": 5,
+                "win_rate_monthly": 0.5,
+                "median_return_monthly": 0,
+                "non_overlapping_observations": 2,
+                "win_rate_non_overlapping": 0.5,
+                "median_return_non_overlapping": 0.051
+              },
+              {
+                "horizon_days": 250,
+                "monthly_sampled_observations": 9,
+                "positive_count_monthly": 5,
+                "win_rate_monthly": 0.5555555555555556,
+                "median_return_monthly": 0,
+                "non_overlapping_observations": 1,
+                "win_rate_non_overlapping": 0,
+                "median_return_non_overlapping": 0.051
+              }
+            ]
+          },
+          {
+            "bucket": "Q4",
+            "label": "高估值",
+            "range_label": "75%–100%",
+            "horizons": [
+              {
+                "horizon_days": 60,
+                "monthly_sampled_observations": 11,
+                "positive_count_monthly": 4,
+                "win_rate_monthly": 0.36363636363636365,
+                "median_return_monthly": -0.01,
+                "non_overlapping_observations": 4,
+                "win_rate_non_overlapping": 0.5,
+                "median_return_non_overlapping": -0.03
+              },
+              {
+                "horizon_days": 120,
+                "monthly_sampled_observations": 10,
+                "positive_count_monthly": 4,
+                "win_rate_monthly": 0.4,
+                "median_return_monthly": -0.02,
+                "non_overlapping_observations": 2,
+                "win_rate_non_overlapping": 0.5,
+                "median_return_non_overlapping": -0.03
+              },
+              {
+                "horizon_days": 250,
+                "monthly_sampled_observations": 9,
+                "positive_count_monthly": 4,
+                "win_rate_monthly": 0.4444444444444444,
+                "median_return_monthly": -0.03,
+                "non_overlapping_observations": 1,
+                "win_rate_non_overlapping": 0,
+                "median_return_non_overlapping": -0.03
+              }
+            ]
+          }
+        ],
+        "data_basis_note": "模拟数据仅测试图表与分页，未使用真实行情。",
+        "warnings": [
+          "一年持有期的非重叠样本每组仅 1 个。"
+        ]
+      },
+      "thesis": {
+        "ticker": "600519.SH",
+        "company_name": "模拟酒业（虚构样张）",
+        "verdict": "hold",
+        "rating": "hold",
+        "confidence": 0.75,
+        "price_target": 180,
+        "price_target_basis": "模拟 DCF 与可比估值的等权结果。",
+        "key_takeaways": [
+          "测试数据，仅供验证导出。",
+          "收入增长对渠道周转速度敏感。"
+        ],
+        "tagline": "模拟研报，仅供导出验收",
+        "narrative": "本页为虚构数据。现价 100 元，本报告目标价 180 元。渠道回款与存货周转将影响估值。",
+        "company_overview": "模拟酒业以经销网络为主，同时拓展直营业务。",
+        "competitor_analysis": "模拟同行在产品结构和销售渠道上存在差异。",
+        "valuation_overview": "基准情景取两种方法的中值等权汇总，终值对增长率变化敏感。",
+        "risks": [
+          "毛利率下行风险。",
+          "经销商回款放慢。"
+        ],
+        "catalysts": [
+          "渠道库存回落。"
+        ],
+        "news_summary": "公司公布模拟回购计划。",
+        "recommendation": "Hold",
+        "caveats": [],
+        "methodology_notes": []
+      },
+      "valuation_synthesis": {
+        "current_price": 100,
+        "weighted_price": 180,
+        "upside_downside": 0.8,
+        "methods": [
+          {
+            "name": "dcf",
+            "low": 140,
+            "mid": 170,
+            "high": 200,
+            "confidence": 0.75,
+            "source": "模拟估值",
+            "assumptions": "模拟假设"
+          },
+          {
+            "name": "comps_pe",
+            "low": 160,
+            "mid": 190,
+            "high": 220,
+            "confidence": 0.75,
+            "source": "模拟估值",
+            "assumptions": "模拟假设"
+          }
+        ],
+        "outlier_methods": [],
+        "warnings": [],
+        "methodology_notes": [],
+        "caveats": [],
+        "anchor_method": "dcf",
+        "target_low": 140,
+        "target_high": 220
+      },
+      "currency": {
+        "quote_currency": "CNY",
+        "reporting_currency": "CNY"
+      },
+      "a_share_news": {
+        "records": [
+          {
+            "published": "2026-12-01",
+            "title": "模拟渠道调研披露",
+            "source": "测试资讯",
+            "url": "https://example.org/news/0"
+          },
+          {
+            "published": "2026-12-02",
+            "title": "消费行业观察",
+            "source": "测试资讯",
+            "url": "https://example.org/news/1"
+          },
+          {
+            "published": "2026-12-03",
+            "title": "库存和渠道信号",
+            "source": "测试资讯",
+            "url": "https://example.org/news/2"
+          },
+          {
+            "published": "2026-12-04",
+            "title": "董事会决议摘要",
+            "source": "测试资讯",
+            "url": "https://example.org/news/3"
+          },
+          {
+            "published": "2026-12-05",
+            "title": "现金流数据更新",
+            "source": "测试资讯",
+            "url": "https://example.org/news/4"
+          },
+          {
+            "published": "2026-12-06",
+            "title": "模拟经销商会议",
+            "source": "测试资讯",
+            "url": "https://example.org/news/5"
+          },
+          {
+            "published": "2026-12-07",
+            "title": "模拟市场动态",
+            "source": "测试资讯",
+            "url": "https://example.org/news/6"
+          }
+        ],
+        "items_available": 7
+      },
+      "market_announcements": {
+        "records": [
+          {
+            "notice_date": "2026-12-07",
+            "title": "关于股份回购的模拟公告",
+            "link": "https://data.eastmoney.com/",
+            "type": "回购"
+          }
+        ]
+      },
+      "a_share_eps_consensus": {
+        "estimates": [
+          {
+            "year": 2026,
+            "eps": 6,
+            "institution_count": 12
+          },
+          {
+            "year": 2027,
+            "eps": 7,
+            "institution_count": 11
+          },
+          {
+            "year": 2028,
+            "eps": 8,
+            "institution_count": 10
+          }
+        ],
+        "as_of": "2026-12-14",
+        "source_url": "https://basic.10jqka.com.cn/"
+      },
+      "a_share_peer_candidates": {
+        "trade_date": "2026-12-14",
+        "peers": [
+          {
+            "ticker": "000858.SZ",
+            "name": "模拟同行甲",
+            "pe_ratio": 19
+          },
+          {
+            "ticker": "000568.SZ",
+            "name": "模拟同行乙",
+            "pe_ratio": 22
+          }
+        ]
+      },
+      "ownership_governance": {
+        "market": "a_share",
+        "ownership": {
+          "controllers": [
+            "模拟控股集团"
+          ],
+          "holders": [
+            {
+              "rank": 1,
+              "name": "样本持股机构1",
+              "shares": 100000000,
+              "percent": 10
+            },
+            {
+              "rank": 2,
+              "name": "样本持股机构2",
+              "shares": 90000000,
+              "percent": 9
+            },
+            {
+              "rank": 3,
+              "name": "样本持股机构3",
+              "shares": 80000000,
+              "percent": 8
+            },
+            {
+              "rank": 4,
+              "name": "样本持股机构4",
+              "shares": 70000000,
+              "percent": 7
+            },
+            {
+              "rank": 5,
+              "name": "样本持股机构5",
+              "shares": 60000000,
+              "percent": 6
+            },
+            {
+              "rank": 6,
+              "name": "样本持股机构6",
+              "shares": 50000000,
+              "percent": 5
+            },
+            {
+              "rank": 7,
+              "name": "样本持股机构7",
+              "shares": 40000000,
+              "percent": 4
+            },
+            {
+              "rank": 8,
+              "name": "样本持股机构8",
+              "shares": 30000000,
+              "percent": 3
+            },
+            {
+              "rank": 9,
+              "name": "样本持股机构9",
+              "shares": 20000000,
+              "percent": 2
+            },
+            {
+              "rank": 10,
+              "name": "样本持股机构10",
+              "shares": 10000000,
+              "percent": 1
+            }
+          ],
+          "holder_date": "2025-12-31",
+          "retrieved_at": "2026-12-15T08:00:00Z",
+          "source_url": "https://emweb.eastmoney.com/"
+        },
+        "events": [],
+        "disclosure_source": "cninfo",
+        "inspected_count": 8,
+        "oldest_inspected": "2026-01-01",
+        "latest_inspected": "2026-12-14"
+      },
+      "financial_modeling": {
+        "currency": "CNY",
+        "wacc": 0.09,
+        "cost_of_equity": 0.1,
+        "projection_years": 3,
+        "projected_revenue": [
+          55000000000,
+          60000000000,
+          65000000000
+        ],
+        "projected_ebitda": [
+          16500000000,
+          18000000000,
+          19500000000
+        ],
+        "projected_fcf": [
+          11000000000,
+          12000000000,
+          13000000000
+        ],
+        "terminal_value": 181300000000,
+        "pv_terminal": 140000000000,
+        "terminal_fcf": 12440000000,
+        "pv_fcf_total": 30000000000,
+        "enterprise_value": 170000000000,
+        "equity_value": 170000000000,
+        "implied_price": 170,
+        "inputs": {
+          "currency": "CNY",
+          "revenue_base": 50000000000,
+          "revenue_growth_rates": [
+            0.1,
+            0.091,
+            0.083
+          ],
+          "ebitda_margin": 0.3,
+          "capex_pct_revenue": 0.03,
+          "nwc_pct_revenue": 0.01,
+          "da_pct_revenue": 0.03,
+          "tax_rate": 0.25,
+          "terminal_growth_rate": 0.02,
+          "net_debt": 0,
+          "shares_outstanding": 1000000000
+        },
+        "sensitivity_table": {
+          "wacc_values": [
+            0.07,
+            0.08,
+            0.09,
+            0.1,
+            0.11
+          ],
+          "tg_values": [
+            0,
+            0.01,
+            0.02,
+            0.03,
+            0.04
+          ],
+          "implied_prices": [
+            [
+              180,
+              193,
+              206,
+              219,
+              232
+            ],
+            [
+              162,
+              175,
+              188,
+              201,
+              214
+            ],
+            [
+              144,
+              157,
+              170,
+              183,
+              196
+            ],
+            [
+              126,
+              139,
+              152,
+              165,
+              178
+            ],
+            [
+              108,
+              121,
+              134,
+              147,
+              160
+            ]
+          ]
+        }
+      }
+    },
+    "summary_text": "虚构样张，现价 100 元",
+    "report_markdown": "# 模拟酒业研究报告\n## 投资摘要\n本页为虚构数据。现价 100 元，本报告目标价 180 元。渠道回款与存货周转将影响估值。\n## 财务分析\n财务补充 F6：收入增速超过现金回款增速，后续应检查应收款项。\n## 估值\n压力情景 V9：若折现率上调一个百分点，估值区间下沿可能下移。\n## 风险提示\n独有风险 R7：若第一大经销商退出，渠道铺货可能延迟两个季度。\n## 数据说明\n样本备注 D5：所有数字为模拟值，股票代码仅用于测试展示。\n",
+    "llm_narrative": {
+      "ticker": "600519.SH",
+      "company_name": "模拟酒业（虚构样张）",
+      "verdict": "hold",
+      "rating": "hold",
+      "confidence": 0.75,
+      "price_target": 180,
+      "price_target_basis": "模拟 DCF 与可比估值的等权结果。",
+      "key_takeaways": [
+        "测试数据，仅供验证导出。",
+        "收入增长对渠道周转速度敏感。"
+      ],
+      "tagline": "模拟研报，仅供导出验收",
+      "narrative": "本页为虚构数据。现价 100 元，本报告目标价 180 元。渠道回款与存货周转将影响估值。",
+      "company_overview": "模拟酒业以经销网络为主，同时拓展直营业务。",
+      "competitor_analysis": "模拟同行在产品结构和销售渠道上存在差异。",
+      "valuation_overview": "基准情景取两种方法的中值等权汇总，终值对增长率变化敏感。",
+      "risks": [
+        "毛利率下行风险。",
+        "经销商回款放慢。"
+      ],
+      "catalysts": [
+        "渠道库存回落。"
+      ],
+      "news_summary": "公司公布模拟回购计划。",
+      "recommendation": "Hold",
+      "caveats": [],
+      "methodology_notes": []
+    },
+    "warnings": []
+  },
+  "meta": {
+    "created_at": "2026-12-15T08:00:00Z",
+    "source": "stocks_page_button",
+    "language": "zh",
+    "tags": [],
+    "user_id": "local"
+  },
+  "assumptions": {
+    "parameters": {},
+    "user_overrides": {}
+  },
+  "compute_version": {
+    "version": "0.5.2",
+    "formula_id": "dcf_simplified_v1",
+    "formula_warnings": []
+  }
+}

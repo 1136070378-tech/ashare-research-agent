@@ -129,21 +129,48 @@
     max-width: 100% !important;
   }
 
-  .recharts-wrapper {
-    max-width: 100% !important;
-    height: auto !important;
-    overflow: visible !important;
-  }
-
-  .recharts-legend-wrapper {
-    position: static !important;
+  /* Recharts measures a zero-width inner div. Keep its computed plot height
+     and scale only the outer SVG within the printable column. */
+  #root .recharts-responsive-container > div:has(> .recharts-wrapper),
+  #root .recharts-wrapper {
     width: 100% !important;
-    max-width: 100% !important;
   }
 
-  .recharts-surface {
+  #root .recharts-wrapper > svg.recharts-surface {
+    width: 100% !important;
+  }
+
+  #root .card, .value-master-card, .backtest-table-wrap,
+  #report-consensus, #report-peers, .cash-chart, .report-assumptions {
+    break-inside: avoid;
+  }
+
+  #root [data-testid^="chapter-"], .report-export-shell, .report-doc {
+    min-width: 0 !important;
     max-width: 100% !important;
-    height: auto !important;
+    box-sizing: border-box;
+  }
+
+  .report-index-title, .report-index, .recharts-tooltip-wrapper {
+    display: none !important;
+  }
+  .workspace-report-supplements details:not(.report-text) > summary {
+    display: block;
+    padding: 5px 0;
+  }
+  .workspace-report-supplements .report-format > :first-child { break-before: auto; }
+  .workspace-report-supplements .panel[hidden] { display: none !important; }
+
+  .value-evidence-chip[title] {
+    font-size: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .value-evidence-chip[title]::after {
+    content: attr(title);
+    font-size: 9pt;
+    line-height: 1.5;
   }
 
   .backtest-svg {

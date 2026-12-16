@@ -81,6 +81,7 @@ function clearTimers() {
 }
 
 function resetReadiness(newRouteKey) {
+  document.getElementById("print-warning").hidden = true;
   clearTimers();
   readiness.generation += 1;
   readiness.mounted = false;
@@ -110,6 +111,9 @@ function markEnabled({partialReason = ""} = {}) {
         if (partialReason || renderErrors.length) {
           button.dataset.printState = "partial";
           const note = partialReason || `部分附加模块渲染异常（${renderErrors.join("、")}）`;
+          const warning = document.getElementById("print-warning");
+          warning.hidden = false;
+          warning.textContent = note;
           button.title = `${note}；仍可在打印对话框中选择“另存为 PDF”打印当前已加载章节`;
         } else {
           button.dataset.printState = "ready";
@@ -218,8 +222,11 @@ if (button) {
     }
   }
 
-  button.addEventListener("click", () => {
+  button.addEventListener("click", async () => {
     if (button.disabled) return;
+    const generation = readiness.generation;
+    await document.fonts.ready;
+    if (generation !== readiness.generation || button.disabled) return;
     preparePrint();
     window.print();
   });

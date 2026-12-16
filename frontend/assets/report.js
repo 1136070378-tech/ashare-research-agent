@@ -1,6 +1,6 @@
 import {reportInsights} from "./report-insights.js?v=2";
-import {buildNarrative, installPrinting, placeSections, reportActions} from "./report-chapters.js?v=7";
-import {additionalSources} from "./report-content.js?v=1";
+import {buildNarrative, placeSections, reportActions} from "./report-chapters.js?v=8";
+import {additionalSources} from "./report-content.js?v=2";
 import {displayTime, element, focusLabels, detailLabels, message, warningList} from "./shared.js?v=3";
 import {isAshareReport, renderAshareGovernance} from "./report-governance.js?v=2";
 import {renderValueInvestingReview} from "./report-value.js?v=3";
@@ -286,6 +286,11 @@ function showContractNotice(byId, structured, warnings) {
 export function renderReportSupplements(container, artifact) {
   const template = document.createElement("template");
   template.innerHTML = `
+      <section class="panel wide" id="report-contract-notice" hidden>
+        <h2>估值披露说明</h2>
+        <p id="report-contract-summary"></p>
+        <ul id="report-contract-list" hidden></ul>
+      </section>
       <section class="panel wide" id="report-announcements" hidden>
         <h2>其他新闻与公告来源</h2>
         <p id="report-news-coverage" class="help" hidden></p>
@@ -374,6 +379,7 @@ export function renderReportSupplements(container, artifact) {
       content.append(node);
     }
     add(cover, "cover", true);
+    add(byId("report-contract-notice"), "thesis", true);
     add(byId("report-focus"), "thesis", true);
     add(comparison, "financial");
     add(assumption, "valuation", true);
@@ -398,6 +404,7 @@ export function renderReportSupplements(container, artifact) {
     transcript.append(element("summary",meta.language === "en" ? "Research notes" : "分析正文"),body);
     content.append(transcript);
   }
+  if (renderErrors.length) content.append(element("p", "未能显示：" + renderErrors.join("、"), "report-caution"));
   container.replaceChildren(content);
   if (online) {
     if (equity) reportActions(artifact,intro);
@@ -421,18 +428,22 @@ export function renderReportSupplements(container, artifact) {
   }
 }
 
-if (document.documentElement.hasAttribute("data-workspace-report")) installPrinting();
+
 
 // The interactive export mounts asynchronously, without the local web service.
-function mountExport(place, printing) {
-  printing();
+function mountExport(place) {
   const root = document.getElementById("root");
   const notes = document.querySelector(".report-export-notes");
+  const warning = document.createElement("p");
+  warning.className = "report-caution";
+  warning.textContent = "主报告尚未加载。如持续显示此提示，请返回工作台重新导出。";
+  notes.before(warning);
   const observer = new MutationObserver(attach);
   function attach() {
     if (!root.querySelector("#cover")) return;
     observer.disconnect();
     place(root,notes);
+    warning.remove();
   }
   observer.observe(root,{childList:true, subtree:true});
   attach();
@@ -443,11 +454,11 @@ const OFFLINE_PRINT_SCRIPT = `<script>(function(){var s=null;function p(){if(s)r
 export async function styleReportExport(html, artifact) {
   const [themeReply, printReply] = await Promise.all([
     fetch(new URL("report-theme.css?v=7", import.meta.url)),
-    fetch(new URL("report-print.css?v=3", import.meta.url)).catch(() => ({ok: false})),
+    fetch(new URL("report-print.css?v=4", import.meta.url)),
   ]);
-  if (!themeReply.ok) throw new Error("无法读取报告导出样式。");
+  if (!themeReply.ok || !printReply.ok) throw new Error("无法读取报告导出样式。");
   const theme = await themeReply.text();
-  const printCss = printReply.ok ? await printReply.text() : "";
+  const printCss = await printReply.text();
   const notes = element("aside", undefined, "workspace-report-supplements report-export-notes");
   renderReportSupplements(notes, artifact);
   let governance = "";
@@ -457,9 +468,9 @@ export async function styleReportExport(html, artifact) {
     renderAshareGovernance(template.content, artifact);
     governance = template.outerHTML;
   }
-  const combinedCss = printCss ? theme + "\n" + printCss : theme;
+  const combinedCss = theme + "\n" + printCss;
   const mount = isAshareReport(artifact) && artifact.type === "equity_research" && artifact.meta.language !== "en"
-    ? "<script>(" + mountExport.toString() + ")(" + placeSections.toString() + "," + installPrinting.toString() + ");</script>"
+    ? "<script>(" + mountExport.toString() + ")(" + placeSections.toString() + ");</script>"
     : "";
   return html
     .replace("</body>", () => mount + "</body>")

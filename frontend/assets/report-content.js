@@ -1,7 +1,10 @@
-// The interactive chapters already render the thesis fields and computed data.
-// Markdown supplies missing commentary, rather than a second copy of a chapter.
-const hasText = value => typeof value === "string" && Boolean(value.trim());
-const hasItems = value => Array.isArray(value) && value.length > 0;
+// A chart or short thesis is not evidence that its chapter's prose was rendered.
+// Compare complete paragraphs within their own topic, preserving numbers and units.
+function paragraphs(...fields) {
+  const text = fields.flat().filter(value => typeof value === "string");
+  return new Set(text.flatMap(value => value.split(/\r?\n\s*\r?\n/))
+    .map(value => value.replace(/\r\n/g, "\n").trim()).filter(Boolean));
+}
 
 function topic(heading) {
   const title = heading.replace(/^\s*(?:[一二三四五六七八九十百]+[、.]|\d+(?:\.\d+)*[、.．)]?\s+)\s*/, "");
@@ -9,8 +12,8 @@ function topic(heading) {
   if (/治理|股权|股东|ownership|governance/i.test(title)) return "ownership";
   if (/同业|同行|可比公司|竞争|peer|competit/i.test(title)) return "competitive";
   if (/^数据|^口径|^模型假设|^局限|^附录.*(?:数据|口径)|^data|^limitations?\b|^assumptions?\b/i.test(title)) return "data";
-  if (/^估值|^定价|^附录.*估值|^valuation|^DCF/i.test(title)) return "valuation";
   if (/敏感性|sensitivity/i.test(title)) return "sensitivity";
+  if (/^估值|^定价|^附录.*估值|^valuation|^DCF/i.test(title)) return "valuation";
   if (/技术面|技术分析|交易面|动量|蒙特卡洛|technical|momentum/i.test(title)) return "technical";
   if (/新闻|公告|消息面|信息面|news/i.test(title)) return "news";
   if (/催化|事件|catalyst/i.test(title)) return "catalysts";
@@ -23,30 +26,52 @@ export function supplementarySections(artifact) {
   const s = artifact.outputs?.structured || {};
   const t = s.thesis || {};
   const existing = {
-    thesis: hasText(t.narrative) || (Array.isArray(t.key_takeaways) && t.key_takeaways.some(hasText)),
-    overview: hasText(t.company_overview),
-    competitive: hasText(t.competitor_analysis),
-    valuation: hasText(t.valuation_overview),
-    news: hasText(t.news_summary),
-    catalysts: hasItems(t.catalysts) || hasItems(s.catalyst_analysis?.events),
-    ownership: Boolean(s.ownership_governance),
-    sensitivity: Boolean(s.financial_modeling?.sensitivity_table?.implied_prices?.length),
+    thesis: paragraphs(t.narrative, t.key_takeaways, t.risks),
+    overview: paragraphs(t.company_overview),
+    competitive: paragraphs(t.competitor_analysis),
+    valuation: paragraphs(t.valuation_overview),
+    news: paragraphs(t.news_summary),
+    catalysts: paragraphs(t.catalysts),
   };
   const groups = new Map();
   let key = "thesis", code = false;
+  const pending = [];
+  let block = [];
+  function flush() {
+    const text = block.join("\n").trim();
+    block = [];
+    if (!text || existing[key]?.has(text.replace(/^[-*+]\s+/, ""))) return;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(...pending.filter(Boolean), text);
+    pending.length = 0;
+  }
   const markdown = artifact.outputs?.report_markdown || artifact.outputs?.summary_text || "";
   for (const line of markdown.split(/\r?\n/)) {
-    if (/^\s*```/.test(line)) code = !code;
-    const heading = !code && /^\s*##\s+(.+)$/.exec(line);
-    if (heading) key = topic(heading[1]);
-    if (existing[key]) continue;
+    if (/^\s*[`]{3}/.test(line)) {
+      if (!code) flush();
+      block.push(line);
+      code = !code;
+      if (!code) flush();
+      continue;
+    }
+    if (code) { block.push(line); continue; }
     if (/^#\s+.*(?:股票研究报告|股票研报|个股研究报告|研究报告)\s*$/.test(line)) continue;
-    const formatted = line.replace(/^(#{2,6}\s+)(?:[一二三四五六七八九十百]+[、.]|\d+(?:\.\d+)*[、.．)]?\s+)\s*/, "$1");
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(formatted);
+    const heading = /^\s*(#{1,6})\s+(.+)$/.exec(line);
+    if (heading) {
+      flush();
+      const depth = heading[1].length;
+      if (depth <= 2) key = topic(heading[2]);
+      // Emit headings only when at least one of their paragraphs survives.
+      pending.length = depth <= 2 ? 0 : depth - 1;
+      pending[depth-1] = line.replace(/^(#{2,6}\s+)(?:[一二三四五六七八九十百]+[、.]|\d+(?:\.\d+)*[、.．)]?\s+)\s*/, "$1");
+    } else if (!line.trim()) flush();
+    else {
+      if (/^\s*[-*+]\s+/.test(line)) flush();
+      block.push(line);
+    }
   }
-  return new Map([...groups].map(([key, lines]) => [key, lines.join("\n").trim()])
-    .filter(([, body]) => body.replace(/^#{1,6} .*$/gm, "").trim()));
+  flush();
+  return new Map([...groups].map(([key, blocks]) => [key, blocks.join("\n\n")]));
 }
 
 function sourceKeys(record) {

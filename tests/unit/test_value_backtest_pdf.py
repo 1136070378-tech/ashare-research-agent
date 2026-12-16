@@ -797,10 +797,9 @@ def test_frontend_pdf_export_and_cards_wired():
     assert 'id="export-pdf"' in report_html
     assert "report-print.css" in report_html
     assert "report-print.js" in report_html
-    assert 'id="report-value"' in report_html
-    assert 'id="report-backtest"' in report_html
-
     report_js = (REPO_ROOT / "frontend" / "assets" / "report.js").read_text(encoding="utf-8")
+    assert 'id="report-value"' in report_js
+    assert 'id="report-backtest"' in report_js
     assert "renderValueInvestingReview" in report_js
     assert "renderValuationBacktest" in report_js
     assert 'element("thead")' in report_js
@@ -1739,7 +1738,10 @@ def test_frontend_print_hardening():
     print_css = (REPO_ROOT / "frontend/assets/report-print.css").read_text(encoding="utf-8")
 
     assert "导出 PDF / 打印" in report_html
-    assert "data-print-skip-auto-open" in report_html
+    # The merged report builds chapter text dynamically. Only the legacy duplicate stays closed.
+    assert 'id="report-transcript"' not in report_html
+    assert "buildNarrative(content,artifact,renderMarkdown)" in report_js
+    assert "data-print-skip-auto-open" in print_js and "data-print-skip-auto-open" in report_js
     assert "report-transcript" in print_js
     assert "report-transcript" in report_js
     assert "partialReason" in print_js

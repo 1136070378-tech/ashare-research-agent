@@ -205,7 +205,6 @@ def test_b4_frontend_recognizes_contract_c1b_clause():
     from pathlib import Path
 
     repo_root = Path(__file__).resolve().parents[2]
-    report_html = (repo_root / "frontend/report.html").read_text(encoding="utf-8")
     report_js = (repo_root / "frontend/assets/report.js").read_text(encoding="utf-8")
-    assert 'id="report-contract-notice"' in report_html
+    assert 'id="report-contract-notice"' in report_js
     assert r"CONTRACT\/(C\d+[a-z]?)" in report_js
