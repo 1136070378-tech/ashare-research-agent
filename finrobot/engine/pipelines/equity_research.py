@@ -4,7 +4,7 @@ import asyncio
 import logging
 import re
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Final, Literal
 
 import httpx
@@ -16,7 +16,7 @@ from finrobot.engine.data.interface import DataResult, ProviderError
 from finrobot.engine.data.ashare import is_a_share, money, money_compact
 from finrobot.engine.data.types import DataType
 from finrobot.engine.deps import FinRobotDeps
-from finrobot.engine.models.a_share_governance import AShareOwnershipSnapshot, build_a_share_governance
+from finrobot.engine.models.a_share_governance import AShareGovernance, AShareOwnershipSnapshot, build_a_share_governance
 from finrobot.research_options import ValuationScenario
 from finrobot.engine.models.financial import (
     CatalystAnalysis,
@@ -25,10 +25,12 @@ from finrobot.engine.models.financial import (
     DDMInputs,
     FinancialData,
     HistoricalMetrics,
+    PeerComps,
     ThesisResult,
     StepOutput,
     ValuationSynthesis,
 )
+from finrobot.engine.models.valuation_backtest import ValuationBacktestResult
 from finrobot.engine.compute.operators.residual_income import calculate_residual_income
 from finrobot.engine.compute.operators.audit import (
     audit_momentum_narrative_hedge,
@@ -114,6 +116,8 @@ from finrobot.engine.pipelines.validators import (
     validate_dcf_result,
     validate_technical_analysis,
     validate_thesis,
+    validate_valuation_backtest,
+    validate_value_investing_review,
 )
 
 logger = logging.getLogger(__name__)
@@ -1362,7 +1366,18 @@ async def _execute_technical_analysis(
 _DOLLAR_RE = re.compile(
     r"([-−]\s?)?"
     r"[¥$]\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
-    r"(\s?(?:[KMBT]\b|million\b|billion\b|trillion\b|bn\b|mn\b|tn\b))?",
+    r"(\s?(?:万亿|亿|万|[KMBT]\b|million\b|billion\b|trillion\b|bn\b|mn\b|tn\b))?",
+    re.IGNORECASE,
+)
+
+# Per-share / per-10-shares accounting & dividend cues immediately preceding a
+# currency token — these are factual distributions or financial statement lines,
+# never restatements of the headline price target (e.g. "每10股派发¥10.43",
+# "每股净资产¥43.43", "EPS $5.70").
+_NON_TARGET_PREFIX_RE = re.compile(
+    r"(?:每\s*10\s*股\s*(?:含税)?(?:现金分红|派发|派息|派现|分红|派)"
+    r"|每股(?:现金分红|派息|分红|派现|股息|收益|净资产)"
+    r"|(?:派发|派息|派现|现金分红|分红|股息|BVPS|DPS|EPS)\s*(?:约|为|达|合计)?)\s*$",
     re.IGNORECASE,
 )
 
@@ -1444,9 +1459,15 @@ def _reconcile_narrative_targets(
             # ship the sign-corrupted "-$276.43". Skip, like suffixed amounts.
             if match.group(1):
                 return match.group(0)
-            # Magnitude-suffixed amounts ($3.41T market cap, $391.0B EV) are
-            # never per-share targets — out of scope for target reconciliation.
+            # Magnitude-suffixed amounts ($3.41T market cap, $391.0B EV,
+            # ¥2.59万亿 / ¥4,101.36亿) are never per-share targets — out of scope
+            # for target reconciliation.
             if match.group(3):
+                return match.group(0)
+            # Explicit dividend / EPS / BVPS cues immediately before the symbol
+            # are financial facts, never a drifting price target.
+            prefix = text[max(0, match.start() - 18) : match.start()]
+            if _NON_TARGET_PREFIX_RE.search(prefix):
                 return match.group(0)
             try:
                 value = float(match.group(2).replace(",", ""))
@@ -1521,15 +1542,16 @@ def apply_canonical_override(
     # POINT target may be honestly withheld (valuation_withheld) while the verdict
     # still ships. Hard-enforce both — same inputs always produce the same numbers;
     # if the LLM drifted, log it for prompt-fidelity evals.
-    allowed_mids = [m.mid for m in vs.methods] if isinstance(vs, ValuationSynthesis) else []
-    # The published value-band bounds (target_low/high — e.g. a bank's residual-income
-    # band [RI@trailing, RI@forward]) are legitimate published numbers the deterministic
-    # canonical basis prints, but they are NOT per-method mids. Without whitelisting them
-    # the withheld-path scrubber (canonical_target=None) erases them to "[target withheld]"
-    # and silently reverts 撤点≠撤区间 — washing the very band the basis is meant to show
-    # (JPM "value band [[target withheld], [target withheld]]"). They are published values,
-    # so prose citing them is citation, not a smuggled fabricated point.
+    allowed_mids: list[float] = []
     if isinstance(vs, ValuationSynthesis):
+        for m in vs.methods:
+            allowed_mids.append(m.mid)
+            if m.low is not None and m.low > 0:
+                allowed_mids.append(m.low)
+            if m.high is not None and m.high > 0:
+                allowed_mids.append(m.high)
+        if vs.weighted_price is not None and vs.weighted_price > 0:
+            allowed_mids.append(vs.weighted_price)
         allowed_mids += [b for b in (vs.target_low, vs.target_high) if b is not None]
     market_price = vs.current_price if isinstance(vs, ValuationSynthesis) else None
 
@@ -1776,6 +1798,121 @@ async def _execute_thesis(
     )
 
 
+async def _execute_valuation_backtest(
+    agent: Agent,
+    deps: FinRobotDeps,
+    prompt: str,
+    structured_context: dict[str, object],
+    ticker: str,
+    **kwargs: object,
+) -> StepOutput:
+    """Deterministic causal historical valuation quantile & strategy backtest."""
+    from finrobot.engine.compute.coordinators.valuation_backtest import run_valuation_backtest
+
+    fd = structured_context.get("data_collection")
+    company_hint = fd.company_name if isinstance(fd, FinancialData) else None
+    board_hint = fd.market.industry if isinstance(fd, FinancialData) else None
+
+    bt = await run_valuation_backtest(
+        deps.data_layer,
+        ticker,
+        years=5,
+        metric="auto",
+        board_name_hint=board_hint,
+        company_name_hint=company_hint,
+    )
+    # Keep step narrative short & non-monetary so it never perturbs downstream drift checks.
+    return StepOutput(
+        text=bt.to_prompt_summary(),
+        structured=bt,
+        warnings=[],
+    )
+
+
+async def _execute_value_investing_review(
+    agent: Agent,
+    deps: FinRobotDeps,
+    prompt: str,
+    structured_context: dict[str, object],
+    ticker: str,
+    **kwargs: object,
+) -> StepOutput:
+    """AI Berkshire value-investing layer: Decimal precheck + 4-master parallel committee."""
+    from finrobot.engine.agents.value_committee import run_value_investing_committee
+    from finrobot.engine.compute.coordinators.value_investing import prepare_value_investing_precheck
+
+    fd = structured_context.get("data_collection")
+    financials = fd if isinstance(fd, FinancialData) else None
+    peers_obj = structured_context.get("peer_analysis")
+    peers = peers_obj if isinstance(peers_obj, PeerComps) else None
+    vs_obj = structured_context.get("valuation_synthesis")
+    vs = vs_obj if isinstance(vs_obj, ValuationSynthesis) else None
+    gov_obj = structured_context.get("ownership_governance_analysis")
+    governance = gov_obj if isinstance(gov_obj, AShareGovernance) else None
+    cat_obj = structured_context.get("catalyst_analysis")
+    catalysts = cat_obj if isinstance(cat_obj, CatalystAnalysis) else None
+    bt_obj = structured_context.get("valuation_backtest")
+    backtest = bt_obj if isinstance(bt_obj, ValuationBacktestResult) else None
+    consensus_obj = structured_context.get("a_share_eps_consensus")
+    has_consensus = bool(isinstance(consensus_obj, dict) and consensus_obj.get("estimates"))
+
+    price_points = backtest.total_trading_days if backtest is not None else 0
+    price_as_of_date = None
+    if backtest is not None and backtest.return_series_end:
+        try:
+            price_as_of_date = date.fromisoformat(backtest.return_series_end[:10])
+        except ValueError:
+            price_as_of_date = None
+    if price_points < 180 or price_as_of_date is None:
+        try:
+            cached_price = await deps.data_layer.read_canonical_cached(DataType.PRICE, ticker)
+            if cached_price is not None:
+                norm_price, _ = cached_price
+                bars = getattr(norm_price, "bars", None)
+                if bars:
+                    price_points = max(price_points, len(bars))
+                    if price_as_of_date is None and getattr(bars[-1], "date", None) is not None:
+                        price_as_of_date = bars[-1].date
+        except (ProviderError, ValueError, KeyError, TypeError, OSError):
+            pass
+
+    precheck = await prepare_value_investing_precheck(
+        data_layer=deps.data_layer,
+        ticker=ticker,
+        financials=financials,
+        peers=peers,
+        valuation_synthesis=vs,
+        governance=governance,
+        catalysts=catalysts,
+        backtest=backtest,
+        has_consensus=has_consensus,
+        price_history_points=price_points,
+        price_as_of_date=price_as_of_date,
+    )
+
+    canonical_verdict: str | None = None
+    if vs is not None:
+        canonical_verdict = resolve_canonical_thesis(vs, ticker).verdict
+
+    lang = str(kwargs.get("lang") or getattr(deps.settings, "language", "zh") or "zh")
+    review = await run_value_investing_committee(
+        deps=deps,
+        precheck=precheck,
+        catalysts=catalysts,
+        governance=governance,
+        backtest=backtest,
+        valuation_synthesis=vs,
+        canonical_verdict=canonical_verdict,
+        language=lang,
+    )
+
+    return StepOutput(
+        text=review.to_prompt_summary(),
+        structured=review,
+        warnings=list(review.warnings),
+    )
+
+
 def create_equity_research_pipeline(agents: dict[str, Agent]) -> Pipeline:
     """Factory function. Accepts dict of sub-agents."""
     from finrobot.artifact.builders import build_equity_research_artifact
@@ -1883,6 +2020,33 @@ def create_equity_research_pipeline(agents: dict[str, Agent]) -> Pipeline:
                 ),
                 executor=_execute_technical_analysis,
                 # Deterministic indicator compute — ignores the re-prompt (BUG-059).
+                deterministic=True,
+            ),
+            PipelineStep(
+                name="valuation_backtest",
+                skill_section=None,
+                agent=agents["modeling"],
+                required_data=[],
+                validator=StructuredValidator(
+                    validate_valuation_backtest,
+                    validate_is_non_empty,
+                ),
+                executor=_execute_valuation_backtest,
+                deterministic=True,
+            ),
+            PipelineStep(
+                name="value_investing_review",
+                skill_section=None,
+                agent=agents["analysis"],
+                required_data=[],
+                validator=StructuredValidator(
+                    validate_value_investing_review,
+                    validate_is_non_empty,
+                ),
+                executor=_execute_value_investing_review,
+                # Specialist retries & partial degradation are handled internally by
+                # run_value_investing_committee; marking deterministic=True prevents
+                # runner-level retry amplification (4x5=20 LLM calls).
                 deterministic=True,
             ),
             PipelineStep(

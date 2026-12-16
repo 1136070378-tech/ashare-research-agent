@@ -664,3 +664,58 @@ async def historical_bands(
         should_cache=lambda r: isinstance(r, dict) and r.get("sample_count", 0) > 0,
     )
     return HistoricalBandResponse.model_validate(raw)
+
+
+from finrobot.engine.models.valuation_backtest import ValuationBacktestResult
+
+_BACKTEST_CACHE_VERSION = "v3"
+
+
+@router.get(
+    "/backtest/{ticker}",
+    response_model=ValuationBacktestResult,
+    dependencies=[Depends(ensure_engine_ready)],
+)
+async def valuation_backtest(
+    ticker: str,
+    request: Request,
+    metric: Literal["auto", "pe_ttm", "pb_mrq"] = Query("auto"),
+    years: int = Query(5, ge=2, le=10),
+) -> ValuationBacktestResult:
+    """Run causal historical valuation quantile + T+1 strategy backtest for an A-share."""
+    from finrobot.engine.compute.coordinators.valuation_backtest import run_valuation_backtest
+    from finrobot.engine.data.providers.eastmoney_provider import parse_a_share
+    from finrobot.engine.data.ticker import validate_ticker
+    from finrobot.ratelimit import enforce_live_data_limit
+
+    enforce_live_data_limit(request)
+    data_layer = _data_layer(request)
+    if data_layer is None:
+        raise HTTPException(status_code=503, detail="DataLayer not initialised")
+
+    try:
+        norm = validate_ticker(ticker)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    parsed = parse_a_share(norm)
+    canonical_ticker = parsed["ticker"] if parsed else norm
+
+    async def _build() -> dict[str, Any]:
+        result = await run_valuation_backtest(
+            data_layer, canonical_ticker, years=years, metric=metric
+        )
+        return result.model_dump(mode="json")
+
+    from datetime import datetime, timedelta, timezone
+
+    session_day = datetime.now(tz=timezone(timedelta(hours=8))).date().isoformat()
+    raw = await cached_fetch(
+        data_layer.cache,
+        DataType.VALUATION_BACKTEST,
+        canonical_ticker,
+        _build,
+        cache_key_suffix=f":{_BACKTEST_CACHE_VERSION}:{session_day}:{metric}:{years}",
+        should_cache=lambda r: isinstance(r, dict) and r.get("available") is True,
+    )
+    return ValuationBacktestResult.model_validate(raw)

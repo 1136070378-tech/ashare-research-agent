@@ -51,6 +51,11 @@ class DataType(StrEnum):
     # quarterly financials; cached separately so the band endpoint can have
     # its own TTL independent of the underlying historical / price types.
     HISTORICAL_BANDS = "historical_bands"
+    # Vendor-supplied daily historical valuation series (e.g. EastMoney
+    # RPT_VALUEANALYSIS_DET: trade_date, pe_ttm, pb_mrq, total_market_cap,
+    # total_shares) and its derived historical valuation backtest cache slot.
+    VALUATION_HISTORY = "valuation_history"
+    VALUATION_BACKTEST = "valuation_backtest"
     # ────────────────────────────────────────────────────────────────
     # SEC EDGAR primary data layer (added 2026-05-27 / EdgarTools 5.31).
     # See specs/research/EdgarTools5集成评估-2026-05-27.md §4 门 2.

@@ -285,6 +285,11 @@ footer { padding: 13px 20px 24px; text-align: center; color: var(--muted); font-
 }
 .options-panel .choices label:has(:checked) { background: #ebebee; }
 .options-panel .choices input { width: auto; margin: 0; accent-color: var(--primary); }
+.options-panel .value-review-option {
+  display: flex; align-items: flex-start; gap: 7px; margin-top: 12px; padding-top: 10px;
+  border-top: 1px solid #efeff0; font-size: .88rem; font-weight: 520; cursor: pointer;
+}
+.options-panel .value-review-option input { width: auto; margin: 3px 0 0; accent-color: var(--primary); flex: none; }
 .select-field { position: relative; display: block; margin-top: 4px; }
 .select-field select {
   display: block; appearance: none; height: 37px; padding: 0 28px 0 10px;

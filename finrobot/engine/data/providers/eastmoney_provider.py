@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -42,6 +43,24 @@ import httpx
 from finrobot.engine.data.interface import DataProvider, DataResult, ProviderError
 from finrobot.engine.data.types import DataType
 from finrobot.engine.models.a_share_governance import read_eastmoney_ownership
+from finrobot.engine.primitives.industry import AShareIndustryKind, classify_a_share_industry
+
+
+def _canonical_financial_industry(board_name: str | None) -> tuple[str | None, str | None]:
+    """Map unambiguous A-share financial boards to FinRobot's generic canonical GICS labels.
+
+    Uses generic ``"Banks"`` / ``"Insurance"`` labels (never assuming ``Banks - Regional``
+    or life/P&C subtypes) so balance-sheet financial valuation routing activates cleanly
+    while preserving ``raw_board_name`` as the authoritative domestic board classification.
+    """
+    kind = classify_a_share_industry(board_name)
+    if kind is AShareIndustryKind.BANK:
+        return "Banks", "Financial Services"
+    if kind is AShareIndustryKind.INSURER:
+        return "Insurance", "Financial Services"
+    if kind is AShareIndustryKind.SECURITIES:
+        return "Financial - Capital Markets", "Financial Services"
+    return None, None
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +85,7 @@ _SUPPORTED = [
     DataType.PEER_CANDIDATES,
     DataType.FORWARD_ESTIMATES,
     DataType.DIVIDENDS,
+    DataType.VALUATION_HISTORY,
 ]
 
 # A 股代码 → (东财 market, 交易所后缀)。market: 1=沪 0=深/北。
@@ -200,7 +220,11 @@ class EastMoneyProvider(DataProvider):
             return await self._fetch_quote(info)
         if dt == DataType.PRICE_RANGE:
             return await self._fetch_price_range(
-                info, start=kwargs["start"], end=kwargs["end"], interval=kwargs.get("interval", "1d")
+                info,
+                start=kwargs["start"],
+                end=kwargs["end"],
+                interval=kwargs.get("interval", "1d"),
+                adjust=kwargs.get("adjust", "qfq"),
             )
         if dt == DataType.FINANCIALS:
             # ``years`` 是 DataLayer.fetch_historical 传下来的：它期望 provider
@@ -230,6 +254,13 @@ class EastMoneyProvider(DataProvider):
             return await self._fetch_forward_estimates(info)
         if dt == DataType.DIVIDENDS:
             return await self._fetch_dividends(info)
+        if dt == DataType.VALUATION_HISTORY:
+            return await self._fetch_valuation_history(
+                info,
+                years=int(kwargs.get("years", 8)),
+                start_date=kwargs.get("start_date"),
+                end_date=kwargs.get("end_date"),
+            )
         raise ProviderError(f"未实现的 data_type '{dt}'")  # pragma: no cover
 
     # ── HTTP 层 ──────────────────────────────────────────────────────────
@@ -248,6 +279,10 @@ class EastMoneyProvider(DataProvider):
         if self._client is not None:
             await self._client.aclose()
             self._client = None
+
+    async def close(self) -> None:
+        """DataLayer.close() contract hook."""
+        await self.aclose()
 
     async def _get_json(self, url: str, params: dict[str, Any] | None = None) -> Any:
         """GET 并解析 JSON；JSONP 响应自动剥壳。
@@ -285,6 +320,61 @@ class EastMoneyProvider(DataProvider):
             f"东财请求失败 {url}: {type(last_exc).__name__}: {last_exc}"
         ) from last_exc
 
+    async def _datacenter_page(
+        self, report: str, params: dict[str, Any], *, strict: bool = False
+    ) -> tuple[list[dict[str, Any]], int | None, int | None]:
+        """datacenter 分页取数，不修改调用方字典，并返回 (rows, pages, count)。"""
+        req_params = dict(params)
+        page_size = req_params.pop("pageSize", 30)
+        page_number = req_params.pop("pageNumber", 1)
+        payload = await self._get_json(
+            "https://datacenter.eastmoney.com/securities/api/data/v1/get",
+            {
+                "reportName": report,
+                "columns": "ALL",
+                "pageNumber": page_number,
+                "pageSize": page_size,
+                "source": "HSF10",
+                "client": "PC",
+                **req_params,
+            },
+        )
+        if strict:
+            if not isinstance(payload, dict):
+                raise ProviderError("东财证券查询返回了无法识别的数据。")
+            if payload.get("success") is False:
+                message = str(payload.get("message") or "")
+                msg_lower = message.lower()
+                if any(text in msg_lower for text in ("暂无数据", "无数据", "没有相关数据", "no data")):
+                    return [], 0, 0
+                raise ProviderError("东财证券查询返回业务错误。")
+            result = payload.get("result")
+            if not isinstance(result, dict) or not isinstance(result.get("data"), list):
+                raise ProviderError("东财证券查询缺少有效的数据字段。")
+        result = payload.get("result") if isinstance(payload, dict) else None
+        if not isinstance(result, dict):
+            return [], None, None
+        raw_pages = result.get("pages")
+        raw_count = result.get("count")
+        pages = (
+            int(raw_pages)
+            if isinstance(raw_pages, (int, float))
+            and not isinstance(raw_pages, bool)
+            and math.isfinite(raw_pages)
+            and raw_pages >= 0
+            else None
+        )
+        count = (
+            int(raw_count)
+            if isinstance(raw_count, (int, float))
+            and not isinstance(raw_count, bool)
+            and math.isfinite(raw_count)
+            and raw_count >= 0
+            else None
+        )
+        data_rows = result.get("data")
+        return (list(data_rows) if isinstance(data_rows, list) else []), pages, count
+
     async def _datacenter(
         self, report: str, params: dict[str, Any], *, strict: bool = False
     ) -> list[dict[str, Any]]:
@@ -293,31 +383,8 @@ class EastMoneyProvider(DataProvider):
         响应形如 ``{"result": {"data": [...]}}``；``data`` 为空表示无数据
         （不是错误），返回空列表让上层决定如何降级。
         """
-        payload = await self._get_json(
-            "https://datacenter.eastmoney.com/securities/api/data/v1/get",
-            {
-                "reportName": report,
-                "columns": "ALL",
-                "pageNumber": 1,
-                "pageSize": params.pop("pageSize", 30),
-                "source": "HSF10",
-                "client": "PC",
-                **params,
-            },
-        )
-        if strict:
-            if not isinstance(payload, dict):
-                raise ProviderError("东财证券查询返回了无法识别的数据。")
-            if payload.get("success") is False:
-                message = str(payload.get("message") or "")
-                if any(text in message for text in ("暂无数据", "无数据", "没有相关数据", "no data")):
-                    return []
-                raise ProviderError("东财证券查询返回业务错误。")
-            result = payload.get("result")
-            if not isinstance(result, dict) or not isinstance(result.get("data"), list):
-                raise ProviderError("东财证券查询缺少有效的数据字段。")
-        result = payload.get("result") or {}
-        return list(result.get("data") or [])
+        rows, _, _ = await self._datacenter_page(report, params, strict=strict)
+        return rows
 
     async def lookup_security(self, info: dict[str, Any]) -> str | None:
         """Validate a code and exchange against the security's valuation snapshot."""
@@ -480,11 +547,20 @@ class EastMoneyProvider(DataProvider):
         )
 
     async def _fetch_price_range(
-        self, info: dict[str, Any], *, start: str, end: str, interval: str = "1d"
+        self,
+        info: dict[str, Any],
+        *,
+        start: str,
+        end: str,
+        interval: str = "1d",
+        adjust: str = "qfq",
     ) -> DataResult:
         if interval not in ("1d", "1w", "1M"):
             raise ProviderError(f"EastMoney 不支持 interval='{interval}'（支持 1d/1w/1M）")
+        if adjust not in ("qfq", "raw"):
+            raise ProviderError(f"EastMoney 不支持 adjust='{adjust}'（支持 qfq/raw）")
         klt = {"1d": 101, "1w": 102, "1M": 103}[interval]
+        fqt = 0 if adjust == "raw" else 1
         # 与 _kline 同样的双源策略：push2his 会对本机/机房 IP 直接断开连接
         # （RemoteProtocolError，无响应体），重试无效。PRICE_RANGE 是历史估值
         # 分位（band）与 sniper 支撑/阻力位的唯一价格来源 —— 它一旦拿不到，
@@ -492,6 +568,9 @@ class EastMoneyProvider(DataProvider):
         # 因此这里必须与 _kline 一样落到腾讯 ifzq 备源，不能只在东财失败时
         # 返回空序列。
         rows: list[dict[str, Any]] = []
+        source_provider = self.name
+        adjustment_basis = adjust
+        warnings: list[str] = []
         try:
             payload = await self._get_json(
                 "https://push2his.eastmoney.com/api/qt/stock/kline/get",
@@ -500,7 +579,7 @@ class EastMoneyProvider(DataProvider):
                     "fields1": "f1,f2,f3,f4,f5,f6",
                     "fields2": "f51,f52,f53,f54,f55,f56",
                     "klt": klt,
-                    "fqt": 1,
+                    "fqt": fqt,
                     "beg": start.replace("-", ""),
                     "end": end.replace("-", ""),
                 },
@@ -510,11 +589,15 @@ class EastMoneyProvider(DataProvider):
                 p = line.split(",")
                 if len(p) < 6:
                     continue
+                dstr = str(p[0])[:10]
+                close_v = _f(p[2])
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", dstr) or close_v is None or close_v <= 0:
+                    continue
                 rows.append(
                     {
-                        "date": p[0],
+                        "date": dstr,
                         "open": _f(p[1]),
-                        "close": _f(p[2]),
+                        "close": close_v,
                         "high": _f(p[3]),
                         "low": _f(p[4]),
                         "volume": _f(p[5]),
@@ -524,25 +607,45 @@ class EastMoneyProvider(DataProvider):
             logger.warning("东财区间 K 线不可用，切换腾讯源：%s", exc)
 
         if not rows:
-            rows = await self._kline_range_tencent(info, start=start, end=end, interval=interval)
+            rows, adjustment_basis, seg_warnings = await self._kline_range_tencent_with_meta(
+                info, start=start, end=end, interval=interval, adjust=adjust
+            )
+            source_provider = "tencent"
+            warnings.extend(seg_warnings)
 
         return DataResult(
             data={
                 "ticker": info["ticker"],
                 "interval": interval,
                 "bars": rows,
-                "adjusted": True,
-                "source_provider": self.name,
+                "adjusted": adjustment_basis == "qfq",
+                "adjustment_basis": adjustment_basis,
+                "source_provider": source_provider,
             },
             provider=self.name,
             ticker=info["ticker"],
             data_type=DataType.PRICE_RANGE,
             timestamp=datetime.now(tz=timezone.utc),
+            warnings=warnings,
         )
 
     async def _kline_range_tencent(
         self, info: dict[str, Any], *, start: str, end: str, interval: str = "1d"
     ) -> list[dict[str, Any]]:
+        rows, _, _ = await self._kline_range_tencent_with_meta(
+            info, start=start, end=end, interval=interval
+        )
+        return rows
+
+    async def _kline_range_tencent_with_meta(
+        self,
+        info: dict[str, Any],
+        *,
+        start: str,
+        end: str,
+        interval: str = "1d",
+        adjust: str = "qfq",
+    ) -> tuple[list[dict[str, Any]], str, list[str]]:
         """腾讯 ifzq 的**区间**前复权日线（东财 push2his 被断连时的备源）。
 
         与 ``_kline_tencent`` 的区别：这里必须显式给起止日期，否则拿不到调用方
@@ -577,7 +680,7 @@ class EastMoneyProvider(DataProvider):
 
         start_d, end_d = _parse(start), _parse(end)
         if end_d < start_d:
-            return []
+            raise ProviderError(f"区间 K 线的起止日期无效：{start}..{end}")
 
         prefix = {"SS": "sh", "SZ": "sz", "BJ": "bj"}[info["suffix"]]
         symbol = f"{prefix}{info['code']}"
@@ -589,22 +692,53 @@ class EastMoneyProvider(DataProvider):
         _SEGMENT_LIMIT = 600
 
         merged: dict[str, dict[str, Any]] = {}
+        segment_bases: set[str] = set()
+        seg_warnings: list[str] = []
         cursor = start_d
         while cursor <= end_d:
             seg_end = min(cursor + _timedelta(days=_SEGMENT_DAYS - 1), end_d)
+            # Tencent fqkline/get requires 6 comma-separated fields; an empty 6th field
+            # returns unadjusted ("day") OHLC bars rather than code=1 bad-params.
+            param_str = (
+                f"{symbol},day,{cursor.isoformat()},{seg_end.isoformat()},{_SEGMENT_LIMIT},"
+                if adjust == "raw"
+                else f"{symbol},day,{cursor.isoformat()},{seg_end.isoformat()},{_SEGMENT_LIMIT},qfq"
+            )
             payload = await self._get_json(
                 "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
-                {"param": f"{symbol},day,{cursor.isoformat()},{seg_end.isoformat()},{_SEGMENT_LIMIT},qfq"},
+                {"param": param_str},
             )
             node = ((payload or {}).get("data") or {}).get(symbol) or {}
-            raw = node.get("qfqday") or node.get("day") or []
+            qfq_rows = node.get("qfqday")
+            day_rows = node.get("day")
+            if adjust == "raw":
+                if isinstance(day_rows, list) and day_rows:
+                    raw = day_rows
+                    segment_bases.add("raw")
+                elif isinstance(qfq_rows, list) and qfq_rows:
+                    raw = qfq_rows
+                    segment_bases.add("qfq")
+                else:
+                    raw = []
+            elif isinstance(qfq_rows, list) and qfq_rows:
+                raw = qfq_rows
+                segment_bases.add("qfq")
+            elif isinstance(day_rows, list) and day_rows:
+                raw = day_rows
+                segment_bases.add("raw")
+            else:
+                raw = []
             for parts in raw:
                 if len(parts) < 6:
                     continue
-                merged[str(parts[0])] = {
-                    "date": str(parts[0]),
+                dstr = str(parts[0])[:10]
+                close_v = _f(parts[2])
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", dstr) or close_v is None or close_v <= 0:
+                    continue
+                merged[dstr] = {
+                    "date": dstr,
                     "open": _f(parts[1]),
-                    "close": _f(parts[2]),
+                    "close": close_v,
                     "high": _f(parts[3]),
                     "low": _f(parts[4]),
                     "volume": _f(parts[5]),
@@ -616,7 +750,18 @@ class EastMoneyProvider(DataProvider):
             raise ProviderError(
                 f"东财与腾讯均未返回 {info['ticker']} 在 {start}..{end} 的 K 线"
             )
-        return rows
+        if segment_bases == {"qfq"}:
+            basis = "qfq"
+        elif segment_bases == {"raw"}:
+            basis = "raw"
+            if adjust != "raw":
+                seg_warnings.append("腾讯行情备源仅返回未复权日线（day），收益率未含分红拆股复权。")
+        elif len(segment_bases) > 1:
+            basis = "mixed"
+            seg_warnings.append("腾讯分段行情同时包含前复权与未复权片段，口径不一致，禁止按纯前复权口径解读。")
+        else:
+            basis = "unknown"
+        return rows, basis, seg_warnings
 
     # ── 取数：估值与财务 ──────────────────────────────────────────────────
     async def _valuation(self, info: dict[str, Any]) -> dict[str, Any]:
@@ -693,12 +838,14 @@ class EastMoneyProvider(DataProvider):
             self._statement(info, "GBALANCE"),
             self._statement(info, "GCASHFLOW"),
             self._valuation(info),
+            self._fetch_dividends(info),
             return_exceptions=True,
         )
         warnings: list[str] = []
         names = ("主要财务指标", "利润表", "资产负债表", "现金流量表", "估值快照")
-        main, inc, bal, cf, val = (None if isinstance(r, BaseException) else r for r in results)
-        for nm, r in zip(names, results):
+        main, inc, bal, cf, val = (None if isinstance(r, BaseException) else r for r in results[:5])
+        div_res = None if isinstance(results[5], BaseException) else results[5]
+        for nm, r in zip(names, results[:5]):
             if isinstance(r, BaseException):
                 warnings.append(f"{nm}不可用：{type(r).__name__}: {r}")
 
@@ -747,9 +894,44 @@ class EastMoneyProvider(DataProvider):
                 "已按「未报告」置空；未取绝对值、未编造。"
             )
 
+        raw_board_name = val.get("industry") if isinstance(val, dict) else None
+        canonical_industry, canonical_sector = _canonical_financial_industry(raw_board_name)
+
+        market_cap_val = val.get("market_cap") if isinstance(val, dict) else None
+        shares_val = _shares_outstanding(val)
+        trailing_eps_val = _pick(main_a, "EPSJB")
+
+        # Derive latest completed full-year per-share dividend, payout ratio, and yield
+        # (feeds Bank DDM / Residual Income directly on A-share banks).
+        dps_val: float | None = None
+        payout_val: float | None = None
+        div_yield_val: float | None = None
+        if div_res is not None and isinstance(div_res.data, dict):
+            annual_divs = div_res.data.get("annual_dividends")
+            if isinstance(annual_divs, list) and annual_divs:
+                curr_yr = str(datetime.now(tz=timezone(timedelta(hours=8))).year)
+                completed = [
+                    row for row in annual_divs
+                    if isinstance(row, dict) and str(row.get("year") or "") < curr_yr
+                ]
+                chosen = completed[0] if completed else annual_divs[0]
+                if isinstance(chosen, dict):
+                    cand_dps = _f(chosen.get("dps"))
+                    if cand_dps is not None and cand_dps > 0:
+                        dps_val = cand_dps
+                        if trailing_eps_val is not None and trailing_eps_val > 0:
+                            payout_val = cand_dps / trailing_eps_val
+                        if market_cap_val is not None and shares_val is not None and shares_val > 0:
+                            implied_px = market_cap_val / shares_val
+                            if implied_px > 0:
+                                div_yield_val = cand_dps / implied_px
+
         data: dict[str, Any] = {
             "ticker": info["ticker"],
             "company_name": val.get("company_name") if isinstance(val, dict) else None,
+            "industry": canonical_industry,
+            "sector": canonical_sector,
+            "raw_board_name": raw_board_name,
             # 引擎 normalize_financials 读的是 ``financial_currency``（与
             # yfinance / FMP provider 一致）。只给 reporting_currency 会让它
             # fallback 成 "USD"，于是 CNY 财报被错标成美股口径，估值层判定
@@ -757,7 +939,6 @@ class EastMoneyProvider(DataProvider):
             # 兼容引擎契约与本 provider 自己的命名。
             "financial_currency": "CNY",
             "reporting_currency": "CNY",
-            "industry": industry,
             "country": "CN",
             "quote_date": val.get("trade_date"),
             "pe_basis": "ttm",
@@ -770,14 +951,15 @@ class EastMoneyProvider(DataProvider):
             "gross_margin": _pct(_pick(main_a, "XSMLL")),
             "operating_margin": op_margin,
             "net_margin": _pct(_pick(main_a, "JLRL")),
-            "market_cap": val.get("market_cap") if isinstance(val, dict) else None,
-            "shares_outstanding": _shares_outstanding(val),
+            "market_cap": market_cap_val,
+            "shares_outstanding": shares_val,
             "pe_ratio": pe,
             "pb_ratio": val.get("pb_ratio") if isinstance(val, dict) else None,
             "total_debt": _sum_fields(bal_a, "SHORT_LOAN", "LONG_LOAN", "BOND_PAYABLE", "NONCURRENT_LIAB_1YEAR"),
             "total_cash": _pick(bal_a, "MONETARYFUNDS"),
             "total_assets": _pick(bal_a, "TOTAL_ASSETS"),
             "total_equity": _pick(bal_a, "TOTAL_EQUITY"),
+            "total_parent_equity": _pick(bal_a, "TOTAL_PARENT_EQUITY"),
             "preferred_stock": _pick(bal_a, "PREFERRED_SHARES"),
             "noncontrolling_interest": _pick(bal_a, "MINORITY_EQUITY"),
             "depreciation_amortization": _pick(cf_a, "FA_IR_DEPR"),
@@ -786,10 +968,18 @@ class EastMoneyProvider(DataProvider):
             "rd_expense": _pick(inc_a, "RESEARCH_EXPENSE"),
             "sga_expense": _sum_fields(inc_a, "SALE_EXPENSE", "MANAGE_EXPENSE"),
             "interest_expense": _pick(inc_a, "FE_INTEREST_EXPENSE", "FINANCE_EXPENSE"),
+            "fe_interest_expense": _pick(inc_a, "FE_INTEREST_EXPENSE"),
             "income_tax_expense": _pick(inc_a, "INCOME_TAX"),
             "book_value_per_share": _pick(main_a, "BPS"),
-            "trailing_eps": _pick(main_a, "EPSJB"),
+            "trailing_eps": trailing_eps_val,
             "return_on_equity": _pct(_pick(main_a, "ROEJQ")),
+            "dividend_per_share": dps_val,
+            "dividend_yield": div_yield_val,
+            "payout_ratio": payout_val,
+            "raw_market_cap": market_cap_val,
+            "raw_total_shares": val.get("total_shares") if isinstance(val, dict) else None,
+            "raw_valuation_date": val.get("trade_date") if isinstance(val, dict) else None,
+            "raw_board_name": raw_board_name,
             "report_date": _report_date(main_a, inc_a),
             "date": _report_date(main_a, inc_a),
             "period_basis": "annual",
@@ -877,6 +1067,11 @@ class EastMoneyProvider(DataProvider):
             eps = _pick(inc_a, "BASIC_EPS")
             if eps is None:
                 eps = _pick(main_a, "EPSJB")
+            op_rev = _pick(inc_a, "OPERATE_INCOME", "TOTAL_OPERATE_INCOME")
+            op_cost = _pick(inc_a, "OPERATE_COST")
+            gross_profit = (op_rev - op_cost) if (op_rev is not None and op_cost is not None) else None
+            notice_raw = (inc_a or {}).get("NOTICE_DATE") or (main_a or {}).get("NOTICE_DATE")
+            notice_date = str(notice_raw)[:10] if notice_raw else None
             yearly.append(
                 {
                     # load_yearly_financials 只认 fiscal_year / date 两个键名。
@@ -886,12 +1081,22 @@ class EastMoneyProvider(DataProvider):
                     "gross_margin": _pct(_pick(main_a, "XSMLL")),
                     "total_equity": _pick(bal_a, "TOTAL_PARENT_EQUITY"),
                     "date": fy,
+                    "notice_date": notice_date,
                     "ticker": info["ticker"],
                     "revenue": _pick(inc_a, "TOTAL_OPERATE_INCOME", "OPERATE_INCOME"),
+                    "gross_profit": gross_profit,
                     "net_income": _pick(inc_a, "PARENT_NETPROFIT"),
                     "eps": eps,
                     "ebitda": ebitda,
                     "operating_income": _pick(inc_a, "OPERATE_PROFIT"),
+                    "interest_expense_gross": _pick(inc_a, "FE_INTEREST_EXPENSE"),
+                    "finance_expense": _pick(inc_a, "FINANCE_EXPENSE"),
+                    "gross_margin": _pct(_pick(main_a, "XSMLL")),
+                    "net_margin": _pct(_pick(main_a, "JLRL")),
+                    "return_on_equity": _pct(_pick(main_a, "ROEJQ")),
+                    "total_equity": _pick(bal_a, "TOTAL_EQUITY"),
+                    "total_parent_equity": _pick(bal_a, "TOTAL_PARENT_EQUITY"),
+                    "share_capital": _pick(bal_a, "SHARE_CAPITAL"),
                     "total_debt": _sum_fields(
                         bal_a,
                         "SHORT_LOAN",
@@ -904,7 +1109,9 @@ class EastMoneyProvider(DataProvider):
                     "capital_expenditure": _pick(cf_a, "CONSTRUCT_LONG_ASSET"),
                     "depreciation_amortization": _pick(cf_a, "FA_IR_DEPR"),
                     # 当期总股本；band 需要它把 EV 折成每股口径。
+                    # 显式标记为当期快照，防止下游历史股本稀释规则误用。
                     "shares_outstanding": shares,
+                    "shares_outstanding_is_current_snapshot": True,
                     "financial_currency": "CNY",
                     "reporting_currency": "CNY",
                     "quote_currency": "CNY",
@@ -919,6 +1126,8 @@ class EastMoneyProvider(DataProvider):
             data={
                 "ticker": info["ticker"],
                 "yearly_data": yearly,
+                "board_name": val.get("industry") if isinstance(val, dict) else None,
+                "company_name": val.get("company_name") if isinstance(val, dict) else None,
                 "valuation_snapshot": val or {},
                 "financial_currency": "CNY",
                 "quote_currency": "CNY",
@@ -927,6 +1136,162 @@ class EastMoneyProvider(DataProvider):
             provider=self.name,
             ticker=info["ticker"],
             data_type=DataType.FINANCIALS,
+            timestamp=datetime.now(tz=timezone.utc),
+            warnings=warnings,
+        )
+
+    async def _fetch_valuation_history(
+        self,
+        info: dict[str, Any],
+        *,
+        years: int = 8,
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> DataResult:
+        """历史日频估值序列（东财 RPT_VALUEANALYSIS_DET）。
+
+        保留负 PE_TTM 与缺失值区分（None ≠ 0），按 (SECURITY_CODE, TRADE_DATE)
+        去重并在出现矛盾重复行时直接报错，不静默择一。"""
+        from datetime import date as _date
+
+        today = datetime.now(tz=timezone(timedelta(hours=8))).date()
+        try:
+            end_d = _date.fromisoformat(end_date[:10]) if end_date else today
+            if start_date:
+                start_d = _date.fromisoformat(start_date[:10])
+            else:
+                span_years = max(1, min(int(years), 15))
+                try:
+                    start_d = end_d.replace(year=end_d.year - span_years)
+                except ValueError:
+                    start_d = end_d.replace(year=end_d.year - span_years, month=2, day=28)
+        except (TypeError, ValueError) as exc:
+            raise ProviderError(f"历史估值查询日期非法：{start_date}..{end_date}") from exc
+        if end_d < start_d:
+            raise ProviderError(f"历史估值查询起止日期无效：{start_d}..{end_d}")
+
+        page_size = 500
+        span_days = max(1, (end_d - start_d).days + 1)
+        # Scale page budget to requested span (up to 8 pages ≈ 4,000 sessions ≈ 16y)
+        max_pages = min(8, max(5, math.ceil((span_days / 365.0) * 260.0 / page_size) + 1))
+        filter_expr = (
+            f'(SECURITY_CODE="{info["code"]}")'
+            f"(TRADE_DATE>='{start_d.isoformat()}')"
+            f"(TRADE_DATE<='{end_d.isoformat()}')"
+        )
+
+        by_date: dict[str, dict[str, Any]] = {}
+        warnings: list[str] = []
+        board_name: str | None = None
+        company_name: str | None = None
+        pages_fetched = 0
+        truncated = False
+        prev_oldest: str | None = None
+        total_pages: int | None = None
+
+        for page_num in range(1, max_pages + 1):
+            rows, reported_pages, _ = await self._datacenter_page(
+                "RPT_VALUEANALYSIS_DET",
+                {
+                    "filter": filter_expr,
+                    "pageNumber": page_num,
+                    "pageSize": page_size,
+                    "sortColumns": "TRADE_DATE",
+                    "sortTypes": -1,
+                },
+                strict=True,
+            )
+            pages_fetched += 1
+            if reported_pages is not None:
+                total_pages = reported_pages
+            if not rows:
+                break
+
+            page_oldest: str | None = None
+            added_any = False
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                if row.get("SECURITY_CODE") and str(row["SECURITY_CODE"]) != info["code"]:
+                    continue
+                secucode = row.get("SECUCODE")
+                if secucode:
+                    parsed = parse_a_share(str(secucode))
+                    if not parsed or parsed["ticker"] != info["ticker"]:
+                        continue
+                tdate = str(row.get("TRADE_DATE") or "")[:10]
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", tdate):
+                    continue
+                if tdate < start_d.isoformat() or tdate > end_d.isoformat():
+                    continue
+                if board_name is None and row.get("BOARD_NAME"):
+                    board_name = str(row["BOARD_NAME"]).strip() or None
+                if company_name is None and row.get("SECURITY_NAME_ABBR"):
+                    company_name = str(row["SECURITY_NAME_ABBR"]).strip() or None
+
+                rec = {
+                    "trade_date": tdate,
+                    "pe_ttm": _f(row.get("PE_TTM")),
+                    "pb_mrq": _f(row.get("PB_MRQ")),
+                    "total_market_cap": _f(row.get("TOTAL_MARKET_CAP")),
+                    "total_shares": _f(row.get("TOTAL_SHARES")),
+                }
+                existing = by_date.get(tdate)
+                if existing is not None:
+                    if any(existing[k] != rec[k] for k in ("pe_ttm", "pb_mrq", "total_market_cap", "total_shares")):
+                        raise ProviderError(
+                            f"东财历史估值表在 {tdate} 返回相互矛盾的重复记录（{info['ticker']}）"
+                        )
+                else:
+                    by_date[tdate] = rec
+                    added_any = True
+                if page_oldest is None or tdate < page_oldest:
+                    page_oldest = tdate
+
+            if not added_any:
+                if total_pages is not None and page_num < total_pages:
+                    truncated = True
+                    warnings.append("东财历史估值分页返回重复页，更早历史未能继续加载。")
+                break
+            if prev_oldest is not None and page_oldest is not None and page_oldest >= prev_oldest:
+                if total_pages is not None and page_num < total_pages:
+                    truncated = True
+                warnings.append("东财历史估值分页日期未继续向前推进，提前停止分页。")
+                break
+            prev_oldest = page_oldest
+            if len(rows) < page_size:
+                break
+            if total_pages is not None and page_num >= total_pages:
+                break
+            if page_num == max_pages:
+                truncated = True
+                warnings.append(
+                    f"东财历史估值记录达到最大分页上限（{max_pages} 页 / 约 {max_pages * page_size} 条），更早历史已截断。"
+                )
+
+        ordered = [by_date[d] for d in sorted(by_date)]
+        if not ordered:
+            raise ProviderError(
+                f"东财未返回 {info['ticker']} 在 {start_d.isoformat()}..{end_d.isoformat()} 的历史估值序列"
+            )
+
+        return DataResult(
+            data={
+                "ticker": info["ticker"],
+                "rows": ordered,
+                "board_name": board_name,
+                "company_name": company_name,
+                "oldest_date": ordered[0]["trade_date"] if ordered else None,
+                "newest_date": ordered[-1]["trade_date"] if ordered else None,
+                "pages_fetched": pages_fetched,
+                "truncated": truncated,
+                "data_basis": "vendor_historical",
+                "currency": "CNY",
+                "source_provider": self.name,
+            },
+            provider=self.name,
+            ticker=info["ticker"],
+            data_type=DataType.VALUATION_HISTORY,
             timestamp=datetime.now(tz=timezone.utc),
             warnings=warnings,
         )
@@ -952,28 +1317,156 @@ class EastMoneyProvider(DataProvider):
         )
 
     async def _fetch_dividends(self, info: dict[str, Any]) -> DataResult:
-        """分红历史（东财 F10 分红送配）。"""
+        """分红送转历史（东财分红送配 RPT_SHAREBONUS_DET，回退 RPT_F10_DIVIDEND）。
+
+        严格区分「已实施」与「董事会/股东大会预案」：
+        - ``annual_dividends`` / ``annual_dps`` 与 ``corporate_actions`` 仅纳入**已实施**记录，
+          并按 ``(report_date, ex_dividend_date, cash_per_10, bonus_per_10, transfer_per_10)``
+          去重，避免重复行叠加或把未实施预案混入历史已实现股息；
+        - 东财 ``PRETAX_BONUS_RMB`` 口径为每 10 股派息（税前，元），折算为每股分红（/ 10）；
+        - ``corporate_actions`` 同步提供 ``ex_dividend_date``、每股现金分红与送转拆股倍数
+          ``1 + (BONUS_IT_RATIO + IT_RATIO) / 10``，供历史回测构建乘法全收益序列。
+        """
+        rows: list[dict[str, Any]] = []
         try:
             rows = await self._datacenter(
-                "RPT_F10_DIVIDEND",
-                {"filter": f'(SECUCODE="{_eastmoney_secucode(info)}")', "pageSize": 20, "sortColumns": "REPORT_DATE", "sortTypes": -1},
+                "RPT_SHAREBONUS_DET",
+                {
+                    "filter": f'(SECURITY_CODE="{info["code"]}")',
+                    "pageSize": 50,
+                    "sortColumns": "REPORT_DATE",
+                    "sortTypes": -1,
+                    "source": "WEB",
+                    "client": "WEB",
+                },
             )
         except ProviderError as exc:
-            rows = []
-            logger.debug("分红数据不可用: %s", exc)
-        annual: list[dict[str, Any]] = []
+            logger.debug("RPT_SHAREBONUS_DET 分红数据不可用: %s", exc)
+        if not rows:
+            try:
+                rows = await self._datacenter(
+                    "RPT_F10_DIVIDEND",
+                    {
+                        "filter": f'(SECUCODE="{_eastmoney_secucode(info)}")',
+                        "pageSize": 50,
+                        "sortColumns": "REPORT_DATE",
+                        "sortTypes": -1,
+                    },
+                )
+            except ProviderError as exc:
+                rows = []
+                logger.debug("RPT_F10_DIVIDEND 分红数据不可用: %s", exc)
+
+        today_str = datetime.now(tz=timezone(timedelta(hours=8))).date().isoformat()
+        by_year: dict[str, float] = {}
+        events_by_year: dict[str, int] = {}
+        corporate_actions: list[dict[str, Any]] = []
+        pending_proposals: list[dict[str, Any]] = []
+        seen_implemented: set[tuple[str, str, float, float, float]] = set()
+        seen_pending: set[tuple[str, float, str]] = set()
+
+        _REJECT_FLAGS = ("不分配", "未通过", "取消", "终止")
+        _PROPOSAL_FLAGS = ("预案", "董事会", "股东大会", "草案", "提议")
+
         for r in rows:
-            dps = _f(r.get("PRETAX_BONUS_RMB"))
-            if dps is None:
+            if not isinstance(r, dict):
                 continue
-            annual.append({"year": str(r.get("REPORT_DATE") or "")[:4], "dps": dps})
+            progress = str(r.get("ASSIGN_PROGRESS") or "").strip()
+            if any(flag in progress for flag in _REJECT_FLAGS):
+                continue
+
+            report_raw = str(r.get("REPORT_DATE") or "").strip()[:10]
+            yr = report_raw[:4]
+            if not re.fullmatch(r"\d{4}", yr):
+                continue
+
+            ex_raw = str(r.get("EX_DIVIDEND_DATE") or "").strip()[:10]
+            has_valid_ex = bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", ex_raw))
+
+            per_10 = _f(r.get("PRETAX_BONUS_RMB")) or 0.0
+            bonus_10 = _f(r.get("BONUS_IT_RATIO")) or 0.0
+            transfer_10 = _f(r.get("IT_RATIO")) or 0.0
+            if per_10 <= 0 and bonus_10 <= 0 and transfer_10 <= 0:
+                continue
+
+            is_implemented = (
+                "实施" in progress
+                or (
+                    has_valid_ex
+                    and ex_raw <= today_str
+                    and not any(flag in progress for flag in _PROPOSAL_FLAGS)
+                )
+            )
+            if not is_implemented:
+                if per_10 > 0:
+                    pkey = (report_raw, round(per_10, 6), progress)
+                    if pkey not in seen_pending:
+                        seen_pending.add(pkey)
+                        pending_proposals.append(
+                            {
+                                "report_date": report_raw,
+                                "dps_proposed": round(per_10 / 10.0, 6),
+                                "progress": progress or "未实施",
+                                "plan_profile": str(r.get("IMPL_PLAN_PROFILE") or ""),
+                            }
+                        )
+                continue
+
+            dedup_key = (
+                report_raw,
+                ex_raw if has_valid_ex else "",
+                round(per_10, 6),
+                round(bonus_10, 6),
+                round(transfer_10, 6),
+            )
+            if dedup_key in seen_implemented:
+                continue
+            seen_implemented.add(dedup_key)
+
+            per_share = per_10 / 10.0
+            split_ratio = 1.0 + max(0.0, bonus_10 + transfer_10) / 10.0
+            if per_share > 0:
+                by_year[yr] = by_year.get(yr, 0.0) + per_share
+                events_by_year[yr] = events_by_year.get(yr, 0) + 1
+            if has_valid_ex and (per_share > 0 or split_ratio != 1.0):
+                corporate_actions.append(
+                    {
+                        "ex_dividend_date": ex_raw,
+                        "report_date": report_raw,
+                        "cash_dividend_per_share": round(per_share, 6),
+                        "split_ratio": round(split_ratio, 6),
+                        "plan_profile": str(r.get("IMPL_PLAN_PROFILE") or ""),
+                    }
+                )
+
+        annual: list[dict[str, Any]] = [
+            {
+                "year": yr,
+                "dps": round(by_year[yr], 6),
+                "events": events_by_year[yr],
+            }
+            for yr in sorted(by_year.keys(), reverse=True)
+        ]
+        annual_dps: dict[str, float] = {
+            yr: round(by_year[yr], 6)
+            for yr in sorted(by_year.keys(), reverse=True)
+        }
+        corporate_actions.sort(key=lambda item: item["ex_dividend_date"])
         return DataResult(
-            data={"ticker": info["ticker"], "annual_dividends": annual, "currency": "CNY"},
+            data={
+                "ticker": info["ticker"],
+                "annual_dividends": annual,
+                "annual_dps": annual_dps,
+                "corporate_actions": corporate_actions,
+                "pending_proposals": pending_proposals,
+                "per_share_unit": "CNY/share",
+                "currency": "CNY",
+            },
             provider=self.name,
             ticker=info["ticker"],
             data_type=DataType.DIVIDENDS,
             timestamp=datetime.now(tz=timezone.utc),
-            warnings=[] if annual else ["东财未返回该股分红记录"],
+            warnings=[] if annual else ["东财未返回该股已实施分红记录"],
         )
 
     # ── 取数：新闻 / 公告 / 画像 / 同业 ───────────────────────────────────

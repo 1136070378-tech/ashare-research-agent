@@ -608,10 +608,14 @@ async def execute_peer_analysis(
         target, deps, usd_safe=target_usd_safe, trailing_eps_usd=target_trailing_eps
     )
 
+    is_fin_target = is_balance_sheet_financial(
+        industry=target_fin.market.industry, sector=target_fin.market.sector
+    )
     peer_comps = PeerComps(
         target=target,
         peers=peers,
         peer_justification=selection.rationale,
+        financial_sector=is_fin_target,
     )
     peer_comps = calculate_peer_statistics(peer_comps)
     # NOPAT core P/E (target + peers) so the comps_pe method pairs a core peer

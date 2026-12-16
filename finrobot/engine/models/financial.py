@@ -468,6 +468,11 @@ class PeerComps(BaseModel):
     target_through_cycle_roe: float | None = None
     peer_median_through_cycle_roe: float | None = None
 
+    # Balance-sheet financial indicator (bank / insurer) threaded from target
+    # classification so validate_peer_comps scopes the EV/EBITDA exemption strictly
+    # to financial issuers and never weakens non-financial peer validation.
+    financial_sector: bool = False
+
     # LLM-provided
     peer_justification: str = ""
     positioning_narrative: str = ""

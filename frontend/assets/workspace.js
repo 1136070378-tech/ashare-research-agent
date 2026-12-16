@@ -1,7 +1,7 @@
 import {
   activeStatus, api, authenticate, badge, byId, displayTime, element, labelRun, message,
   isAShareReport, modelId, reportUrl, runWarnings, stageReason, stages, warningList,
-} from "./shared.js?v=2";
+} from "./shared.js?v=3";
 
 import {comparison} from "./compare.js?v=1";
 
@@ -79,7 +79,8 @@ for (const input of rates) {
 
 function updateResearchOptions() {
   const count = document.querySelectorAll(".focus input:checked").length;
-  const customized = count || valuationScenario() || byId("language").value !== "zh" || byId("detail").value !== "standard";
+  const valueReviewEnabled = byId("value-investing-review")?.checked ?? true;
+  const customized = count || !valueReviewEnabled || valuationScenario() || byId("language").value !== "zh" || byId("detail").value !== "standard";
   byId("focus-label").textContent = count ? `研究重点（${count}）` : "研究重点";
   byId("options-changed").hidden = !customized;
   const hasQuestion = Boolean(byId("question").value.trim());
@@ -474,6 +475,7 @@ byId("research-form").addEventListener("submit", async (event) => {
         detail: byId("detail").value,
         focus: [...document.querySelectorAll(".focus input:checked")].map(({value}) => value),
         question: byId("question").value.trim(),
+        value_investing_review: byId("value-investing-review")?.checked ?? true,
       }} : {}),
     }});
     state.rerun = null;
@@ -523,15 +525,12 @@ function renderRun() {
     const title = element("strong", stages[stage.name] || stage.name);
     const sub = stage.duration_s == null ? "" : ` · ${stage.duration_s} 秒`;
     const marker = element("span", undefined, "status");
-    const outsideScope = stage.done && !stage.degraded
-      && stage.name === "ownership_governance_analysis" && isAShareReport(current.ticker);
-    const stageLabel = outsideScope ? "未覆盖" : stage.done ? (stage.degraded ? "带缺失" : "完成")
+    const stageLabel = stage.done ? (stage.degraded ? "带缺失" : "完成")
       : !activeStatus(current.status) ? "中断" : stage.attempt ? `重试 ${stage.attempt}` : "进行中";
-    const tone = outsideScope ? "neutral" : stage.done && !stage.degraded ? "ok"
+    const tone = stage.done && !stage.degraded ? "ok"
       : stage.degraded || stage.attempt ? "warn" : "live";
     badge(marker, stageLabel + sub, tone);
     row.append(title, marker);
-    if (outsideScope) row.append(element("span", "此环节未采集 A 股持股数据。已取得的交易所公告见报告。", "help"));
     if (stage.error) row.append(element("span", stageReason(stage.error), "help"));
     return row;
   }));
@@ -663,6 +662,9 @@ function rerun(row) {
   researchOptions.open = false;
   for (const checkbox of document.querySelectorAll(".focus input")) {
     checkbox.checked = row.requirements?.focus?.includes(checkbox.value) || false;
+  }
+  if (byId("value-investing-review")) {
+    byId("value-investing-review").checked = row.requirements?.value_investing_review ?? true;
   }
   updateResearchOptions();
   const wanted = rerunModel();
@@ -934,6 +936,7 @@ async function start() {
     await authenticate();
     const settings = await api("/api/settings");
     showSettings(settings);
+    updateResearchOptions();
     await refreshStatus();
     byId("workspace-content").hidden = false;
     const params = new URLSearchParams(location.search);

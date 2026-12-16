@@ -22,6 +22,7 @@ None until the user re-runs the pipeline.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -148,14 +149,23 @@ def extract_tagline(artifact: "Artifact") -> str | None:
         2026-05 narrative bump)
       · tagline isn't a string after coercion
     """
-    thesis = artifact.outputs.structured.get("thesis")
+    structured = artifact.outputs.structured
+    thesis = structured.get("thesis")
     if not isinstance(thesis, dict):
         return None
     raw = thesis.get("tagline")
     if not isinstance(raw, str):
         return None
     stripped = raw.strip()
-    return stripped or None
+    if not stripped:
+        return None
+    # Guard persisted/legacy withheld artifacts whose thesis.tagline still
+    # advertises a numeric price target or implied upside.
+    if structured.get("valuation_withheld") is True and re.search(
+        r"[¥$]\s*\d|目标价\s*\d|[+-]\d+(?:\.\d+)?%", stripped
+    ):
+        return None
+    return stripped
 
 
 def extract_llm_narrative(artifact: "Artifact") -> dict[str, Any]:

@@ -63,15 +63,16 @@ _AMOUNT_RE = re.compile(
     rf"(?:[¥$]\s?|(?:{_CURRENCY_CODES})\s)"
     r"(?P<neg_post>[-−])?"
     r"(?P<num>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
-    # Magnitude as a single letter (K/M/B/T) OR a spelled-out word — the
-    # deterministic ``format_summary`` narrative prints WORDS ("$451.442 Billion
-    # USD", "$4.041 Trillion"), and LLM prose mixes "$391b" / "USD 391 billion" /
-    # "$96,995 mn". Without the word forms, "$451.442 Billion" parsed as a bare
-    # 451.442 and matched nothing vs the absolute 451.442e9 leaf → every
-    # spelled-out figure false-flagged (the 49/50-artifact flood, DDM/DCF ~80%).
-    # Words listed before single letters so the longest alternative wins; the
-    # group is case-insensitive in isolation (no IGNORECASE on the currency codes).
-    r"\s?(?P<suffix>(?i:trillion|billion|million|thousand|bn|mn|tn|[kmbt]))?\b"
+    # Magnitude as a single letter (K/M/B/T), spelled-out English word, or
+    # Chinese scale unit (万亿 / 亿 / 万). (?!\d|\.\d) blocks regex backtracking
+    # into an incomplete numeric prefix when CJK characters (Unicode \w) follow
+    # a decimal amount (e.g. "¥4,101.36亿" must never backtrack to "¥4,101", and
+    # "¥10.43元" must never backtrack to "¥10").
+    r"(?:"
+    r"\s?(?P<cn_suffix>万亿|亿|万)(?:元)?"
+    r"|\s?(?P<suffix>(?i:trillion|billion|million|thousand|bn|mn|tn|[kmbt]))\b"
+    r"|(?!\d|\.\d)(?:元|\b|(?=[\u4e00-\u9fff]))"
+    r")"
     r"(?P<close>\))?"
 )
 
@@ -90,6 +91,9 @@ _SUFFIX_SCALE = {
     "t": 1e12,
     "tn": 1e12,
     "trillion": 1e12,
+    "万": 1e4,
+    "亿": 1e8,
+    "万亿": 1e12,
 }
 
 # Leaves below this magnitude are index-like (years-in-model, counts, ratios
@@ -202,7 +206,7 @@ def detect_report_drift(
             value = float(match.group("num").replace(",", ""))
         except ValueError:
             continue
-        suffix = match.group("suffix")
+        suffix = match.group("cn_suffix") or match.group("suffix")
         if suffix:
             value *= _SUFFIX_SCALE[suffix.lower()]
         # An explicit minus is unambiguous → the signed value only. Accounting

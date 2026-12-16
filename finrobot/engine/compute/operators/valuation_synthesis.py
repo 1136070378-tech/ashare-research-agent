@@ -218,12 +218,15 @@ def _confidence_dial(
         # cyclical bank's metric at one point in the cycle is not its perpetuity value, so
         # we refuse to extrapolate a single ROE — the band brackets trough→normalized and
         # resolve_canonical_thesis rates price-vs-band. In-band → HOLD, point withheld (the
-        # band IS that refusal); outside → directional from the nearest edge. ``point`` =
-        # the trailing RI is kept only for the out-of-calibration cap below. tier still
-        # grades from the comps agreement (span).
+        # band IS that refusal); outside → directional from the nearest edge. When cross-
+        # method disagreement exceeds METHOD_CORROBORATION_SPAN_K (2x), withhold the point
+        # target UPFRONT here so thesis, report, and supplementary committees never publish
+        # a target that output-contract clause C1b would later strip.
         lo, hi = min(ri_method.low, ri_method.high), max(ri_method.low, ri_method.high)
         point = ri_method.mid
-        point_withheld = lo <= current_price <= hi
+        in_band = lo <= current_price <= hi
+        span_breach = len(methods) >= 2 and span > METHOD_CORROBORATION_SPAN_K
+        point_withheld = in_band or span_breach
         tier = (
             "high"
             if span <= _DIAL_CORROBORATE_SPAN
@@ -231,15 +234,27 @@ def _confidence_dial(
             if span <= _DIAL_MILD_SPAN
             else "low"
         )
-        loc = "within" if point_withheld else ("above" if current_price > hi else "below")
+        loc = "within" if in_band else ("above" if current_price > hi else "below")
+        has_forward_roe = "forward" in (ri_method.assumptions or "").lower()
+        band_desc = (
+            "RI at trailing ROE → at FY1 consensus ROE"
+            if has_forward_roe
+            else "RI at trailing ROE ±15% band; no FY1 consensus ROE"
+        )
         note = (
             f"financial-sector issuer — residual-income value band {money(lo, 0)}–{money(hi, 0)} "
-            f"(RI at trailing ROE → at FY1 consensus ROE), the bank's ROE-coherent, "
-            f"buyback-invariant intrinsic. Price {money(current_price, 0)} is {loc} the band → "
+            f"({band_desc}), the bank's ROE-coherent, buyback-invariant intrinsic. "
+            f"Price {money(current_price, 0)} is {loc} the band → "
             + (
                 "verdict HOLD, point withheld (we do not claim a single cycle-point value)."
-                if point_withheld
-                else "directional verdict from the nearest edge."
+                if in_band
+                else (
+                    f"method span {span:.2g}x exceeds the {METHOD_CORROBORATION_SPAN_K:.0f}x "
+                    "corroboration limit — point target withheld; directional verdict from the "
+                    "nearest edge while full method range stays visible."
+                    if span_breach
+                    else "directional verdict from the nearest edge."
+                )
             )
         )
     elif span <= _DIAL_CORROBORATE_SPAN and not bimodal:
@@ -604,7 +619,10 @@ def synthesize_valuations(
     if mna_transition:
         upside_downside = None
     elif anchor == "residual_income" and t_lo is not None and t_hi is not None:
-        _, _, upside_downside, _ = _ri_band_verdict(t_lo, t_hi, current_price)
+        if withheld:
+            upside_downside = None
+        else:
+            _, _, upside_downside, _ = _ri_band_verdict(t_lo, t_hi, current_price)
     else:
         upside_downside = (verdict_point - current_price) / current_price
     return ValuationSynthesis(
@@ -883,13 +901,28 @@ def resolve_canonical_thesis(vs: object, ticker: str) -> CanonicalThesis:
     ):
         lo, hi = sorted((vs.target_low, vs.target_high))
         target, verdict, upside, in_band = _ri_band_verdict(lo, hi, vs.current_price)
-        # Respect the dial's out-of-calibration cap: when it already withheld the point (RI
-        # band extreme vs market) keep the target withheld but still ship the directional
-        # verdict from the market-implied read.
+        # Respect the dial's withhold decision (method divergence > 2x OR out-of-calibration
+        # cap): keep the target AND target-derived upside withheld while shipping the
+        # directional verdict from the market-implied read.
         cap_withheld = vs.valuation_withheld and not in_band
         withheld = in_band or vs.valuation_withheld
         if withheld:
             target = None
+            upside = None
+        positive_mids = [m.mid for m in vs.methods if m.mid > 0]
+        method_span = (
+            (max(positive_mids) / min(positive_mids))
+            if len(positive_mids) >= 2
+            else 1.0
+        )
+        span_breach = method_span > METHOD_CORROBORATION_SPAN_K
+        ri_m = next((m for m in vs.methods if m.name == "residual_income"), None)
+        has_forward_roe = bool(ri_m and "forward" in (ri_m.assumptions or "").lower())
+        band_label = (
+            "RI at trailing ROE → at FY1 consensus ROE"
+            if has_forward_roe
+            else "RI at trailing ROE ±15% band; no FY1 consensus ROE"
+        )
         method_breakdown = ", ".join(f"{_method_label(m.name)} {money(m.mid)}" for m in vs.methods)
         if in_band:
             # Price inside the fair-value band → FAIRLY VALUED. Lead with the conclusion
@@ -898,31 +931,47 @@ def resolve_canonical_thesis(vs: object, ticker: str) -> CanonicalThesis:
             # perpetuity-ROE point inside the band — the band IS that refusal.
             basis = (
                 f"FAIRLY VALUED: price {money(vs.current_price)} sits within the residual-income "
-                f"fair-value band [{money(lo)}, {money(hi)}] (RI at trailing ROE → at FY1 consensus "
-                f"ROE), so there is no margin of safety either way — verdict HOLD. A cyclical "
-                f"bank's value is a trough→normalized range, not a single perpetuity ROE, so we "
-                f"publish the band rather than fabricate a point inside it. Methods: "
-                f"{method_breakdown}."
+                f"fair-value band [{money(lo)}, {money(hi)}] ({band_label}), so there is no margin "
+                f"of safety either way — verdict HOLD. A cyclical bank's value is a range, not a "
+                f"single perpetuity ROE, so we publish the band rather than fabricate a point inside "
+                f"it. Methods: {method_breakdown}."
+            )
+        elif cap_withheld and span_breach:
+            side = "above" if vs.current_price > hi else "below"
+            basis = (
+                f"POINT TARGET WITHHELD — method divergence: valuation methods span "
+                f"{method_span:.2g}x (above the {METHOD_CORROBORATION_SPAN_K:.0f}x corroboration "
+                f"limit), so no single point target is publishable. Price {money(vs.current_price)} "
+                f"sits {side} the residual-income band [{money(lo)}, {money(hi)}] ({band_label}) — "
+                f"directional {verdict} verdict ships without a point target. "
+                f"Methods: {method_breakdown}."
             )
         elif cap_withheld:
             basis = (
-                f"POINT TARGET WITHHELD: the residual-income band [{money(lo)}, {money(hi)}] is "
-                f"out of calibration vs price {money(vs.current_price)} — the {verdict} verdict "
-                f"ships from the market-implied read, not a fabricated point. "
+                f"POINT TARGET WITHHELD: the residual-income band [{money(lo)}, {money(hi)}] "
+                f"({band_label}) is out of calibration vs price {money(vs.current_price)} — the "
+                f"{verdict} verdict ships from the market-implied read, not a fabricated point. "
                 f"Methods: {method_breakdown}."
             )
         else:
             side = "above" if vs.current_price > hi else "below"
-            extra = (
-                " — the market pays more than even the bank's own forward-consensus recovery "
-                "justifies (the consensus end is our ceiling, not our anchor)"
-                if side == "above"
-                else " — the market is below even our realized-ROE floor"
-            )
+            if has_forward_roe:
+                extra = (
+                    " — the market pays more than even the bank's own forward-consensus recovery "
+                    "justifies (the consensus end is our ceiling, not our anchor)"
+                    if side == "above"
+                    else " — the market is below even our realized-ROE floor"
+                )
+            else:
+                extra = (
+                    " — the market pays above the trailing-ROE residual-income ±15% upper bound"
+                    if side == "above"
+                    else " — the market sits below the trailing-ROE residual-income ±15% lower bound"
+                )
             basis = (
                 f"Price {money(vs.current_price)} is {side} the residual-income value band "
-                f"[{money(lo)}, {money(hi)}]{extra}; target = nearest edge {money(target)} "
-                f"({verdict}). Methods: {method_breakdown}."
+                f"[{money(lo)}, {money(hi)}] ({band_label}){extra}; target = nearest edge "
+                f"{money(target)} ({verdict}). Methods: {method_breakdown}."
             )
         return CanonicalThesis(
             target=target,

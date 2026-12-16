@@ -350,10 +350,19 @@ async def stop_service(body: StopRequest, request: Request) -> dict:
     return {"stopping": True}
 
 
+class _NoCacheStaticFiles(StaticFiles):
+    """Serve local workspace assets with ETag revalidation so upgrades never hit stale JS/CSS."""
+
+    async def get_response(self, path: str, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 def install_local_web(app: FastAPI) -> None:
     app.include_router(router)
     # Mount only browser assets. Python code and the user's exports stay private.
-    app.mount("/workspace-assets", StaticFiles(directory=DIRECTORY / "assets"), name="workspace-assets")
+    app.mount("/workspace-assets", _NoCacheStaticFiles(directory=DIRECTORY / "assets"), name="workspace-assets")
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:

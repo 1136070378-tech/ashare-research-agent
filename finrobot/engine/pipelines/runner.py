@@ -61,6 +61,9 @@ _RECOVERABLE_SUBSTRINGS = ("429", "rate limit", "too many requests", "timeout")
 #     the real context-length message instead.
 _FATAL_SUBSTRINGS = (
     "insufficient balance",
+    "insufficient_quota",
+    "payment required",
+    "billing",
     "maximum context length",
     "context_length_exceeded",
     "reduce the length of the messages",
@@ -76,6 +79,23 @@ _FATAL_SUBSTRINGS = (
     "model not found",
     "does not exist",
 )
+
+def _is_fatal_exception(exc: BaseException) -> bool:
+    import pydantic_ai.exceptions as _pai_exc
+
+    for name in (
+        "ModelAuthenticationError",
+        "ModelQuotaExceededError",
+        "ModelNotFoundError",
+        "ModelContextWindowExceededError",
+    ):
+        cls = getattr(_pai_exc, name, None)
+        if isinstance(cls, type) and isinstance(exc, cls):
+            return True
+    if getattr(exc, "status_code", None) in (401, 402):
+        return True
+    msg = str(exc).lower()
+    return any(s in msg for s in _FATAL_SUBSTRINGS)
 
 # The step-boundary exception set: a NON-critical step whose executor raises a
 # non-recoverable error must DEGRADE (failed_validations + continue), not kill
@@ -199,9 +219,9 @@ def _is_recoverable_exception(exc: BaseException) -> bool:
     3. If the message contains a recoverable substring → recoverable.
     4. Otherwise → NOT recoverable.
     """
-    msg = str(exc).lower()
-    if any(s in msg for s in _FATAL_SUBSTRINGS):
+    if _is_fatal_exception(exc):
         return False
+    msg = str(exc).lower()
     if isinstance(exc, (AgentRunError, ProviderError, httpx.TimeoutException, httpx.ConnectError)):
         return True
     return any(s in msg for s in _RECOVERABLE_SUBSTRINGS)
@@ -488,6 +508,33 @@ class Pipeline:
                     **kwargs,
                 )
 
+    def resolve_steps(
+        self, *, research_requirements: ResearchRequirements | None = None
+    ) -> list[PipelineStep]:
+        """Return the ordered active steps for one run without mutating self.steps."""
+        if (
+            research_requirements is not None
+            and research_requirements.value_investing_review is False
+        ):
+            return [s for s in self.steps if s.name != "value_investing_review"]
+        return list(self.steps)
+
+    def total_steps_for(
+        self,
+        *,
+        research_requirements: ResearchRequirements | None = None,
+        has_artifact_store: bool = True,
+    ) -> int:
+        """Single source of truth for run total_steps shared by routes/runs and runner."""
+        active_steps = self.resolve_steps(research_requirements=research_requirements)
+        focused = bool(
+            research_requirements
+            and research_requirements.needs_analysis
+            and self.artifact_builder
+            and has_artifact_store
+        )
+        return len(active_steps) + int(focused)
+
     async def _execute_steps(
         self,
         deps: "FinRobotDeps",
@@ -507,19 +554,31 @@ class Pipeline:
         # FIRST in _collect_warnings. The channel for honest degrades that have
         # no structured model to carry a .warnings field.
         run_warnings: list[str] = []
-        focused = bool(research_requirements and research_requirements.needs_analysis
-                       and self.artifact_builder and getattr(deps, "artifact_store", None))
-        total = len(self.steps) + int(focused)
+        active_steps = self.resolve_steps(research_requirements=research_requirements)
+        has_store = bool(getattr(deps, "artifact_store", None))
+        focused = bool(
+            research_requirements
+            and research_requirements.needs_analysis
+            and self.artifact_builder
+            and has_store
+        )
+        total = self.total_steps_for(
+            research_requirements=research_requirements,
+            has_artifact_store=has_store,
+        )
 
         # Resolve output language: explicit arg > settings > default "en"
         _settings = getattr(deps, "settings", None)
         settings_lang = getattr(_settings, "language", None)
         effective_lang: str = lang or (settings_lang if isinstance(settings_lang, str) else "en")
         step_kwargs = dict(kwargs)
+        step_kwargs["lang"] = effective_lang
         if source_artifact_id is not None:
             step_kwargs["source_artifact_id"] = source_artifact_id
+        if research_requirements is not None:
+            step_kwargs["research_requirements"] = research_requirements
 
-        for i, step in enumerate(self.steps, start=1):
+        for i, step in enumerate(active_steps, start=1):
             logger.info(f"Step {i}/{total}: {step.name}...")
             if progress is not None:
                 await progress.on_step_start(i, total, step.name)
@@ -602,7 +661,7 @@ class Pipeline:
                 # record it like an exhausted-validation failure and continue,
                 # so a dead peer screen / a degenerate DCF doesn't vaporize
                 # the seven other chapters and every LLM dollar spent.
-                if step.critical or any(s in str(exc).lower() for s in _FATAL_SUBSTRINGS):
+                if step.critical or _is_fatal_exception(exc):
                     raise
                 validation_error = (
                     "executor error (non-recoverable, degrading and continuing): "
@@ -1092,6 +1151,11 @@ class Pipeline:
                             "reference table. Describe the valuation's forward-input coverage "
                             "separately from the availability of this published estimate."
                         )
+                    continue
+                if name in {"valuation_backtest", "value_investing_review"} and hasattr(
+                    model, "to_prompt_summary"
+                ):
+                    sc_parts.append(f"### {name}:\n{model.to_prompt_summary()}")
                     continue
                 if isinstance(model, CatalystAnalysis):
                     model = _sanitize_catalyst_for_prompt(model)

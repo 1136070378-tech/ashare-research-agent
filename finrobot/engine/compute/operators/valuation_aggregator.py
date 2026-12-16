@@ -876,6 +876,7 @@ def _ri_method(ri: RIResult | None) -> ValuationMethodRange | None:
     centre = (lo + hi) / 2
     band_low = min(lo, centre * (1 - _RI_BAND_WIDTH))
     band_high = max(hi, centre * (1 + _RI_BAND_WIDTH))
+    has_forward = ri.forward_value is not None and ri.forward_value > 0
     return ValuationMethodRange(
         method="residual_income",
         method_type="valuation",
@@ -886,7 +887,11 @@ def _ri_method(ri: RIResult | None) -> ValuationMethodRange | None:
         mid=trailing,
         high=band_high,
         confidence=0.6,
-        source="justified P/B (residual income), trailing→forward ROE band",
+        source=(
+            "justified P/B (residual income), trailing→forward ROE band"
+            if has_forward
+            else "justified P/B (residual income), trailing ROE ±15% band"
+        ),
         assumptions=_ri_assumptions(ri),
     )
 

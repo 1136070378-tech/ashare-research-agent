@@ -27,6 +27,7 @@ Reference: GICS (Global Industry Classification Standard) — sector 40
 
 from __future__ import annotations
 
+from enum import StrEnum
 import re
 
 # Industries that should use DDM instead of FCF-DCF.
@@ -589,3 +590,127 @@ def bank_operating_income_net_caliber(
     if abs(gross_revenue - cost_and_expenses - operating_income) > tol:
         return None
     return operating_income
+
+
+# ── Isolated A-share Chinese board classification ────────────────────────────
+# EastMoney's RPT_VALUEANALYSIS_DET returns Chinese BOARD_NAME labels (e.g.
+# "银行", "保险", "证券", "煤炭行业"). We intentionally keep this classifier
+# separate from the English predicates above (is_bank / is_balance_sheet_financial
+# / is_commodity_cyclical) so new A-share screening & backtest features get exact
+# sector handling without silently altering existing DCF/EV-EBITDA routing across
+# other pipelines.
+
+
+class AShareIndustryKind(StrEnum):
+    BANK = "bank"
+    INSURER = "insurer"
+    SECURITIES = "securities"
+    COMMODITY_CYCLICAL = "commodity_cyclical"
+    OTHER = "other"
+    UNKNOWN = "unknown"
+
+
+_ASHARE_BANK_BOARDS: frozenset[str] = frozenset({
+    "银行",
+    "银行业",
+    "银行行业",
+    "商业银行",
+    "股份制银行",
+    "国有大型银行",
+    "城商行",
+    "农商行",
+})
+
+_ASHARE_INSURER_BOARDS: frozenset[str] = frozenset({
+    "保险",
+    "保险业",
+    "保险行业",
+    "人寿保险",
+    "财产保险",
+})
+
+_ASHARE_SECURITIES_BOARDS: frozenset[str] = frozenset({
+    "证券",
+    "证券业",
+    "证券行业",
+    "券商",
+    "券商信托",
+})
+
+_ASHARE_COMMODITY_CYCLICAL_BOARDS: frozenset[str] = frozenset({
+    "煤炭行业",
+    "煤炭",
+    "煤炭开采",
+    "煤炭采选",
+    "焦炭",
+    "钢铁行业",
+    "钢铁",
+    "普钢",
+    "特钢",
+    "有色金属",
+    "工业金属",
+    "小金属",
+    "贵金属",
+    "能源金属",
+    "石油行业",
+    "石油石化",
+    "油气开采",
+    "炼化及贸易",
+    "采掘行业",
+    "化肥行业",
+    "农化制品",
+    "化学原料",
+    "化学制品",
+    "化学纤维",
+    "水泥建材",
+    "航运港口",
+    "航运",
+    "港口",
+})
+
+_ASHARE_AMBIGUOUS_BOARDS: frozenset[str] = frozenset({
+    "非银金融",
+    "多元金融",
+    "综合金融",
+})
+
+# Shenwan Level-2/3 board names returned by EastMoney often carry trailing Roman numerals
+# such as "银行Ⅱ", "保险Ⅱ", "证券Ⅱ", "白酒Ⅱ". Strip those level markers before exact match.
+_SHENWAN_LEVEL_SUFFIX_RE = re.compile(r"(?:[ⅠⅡⅢⅣ]+|(?<=[\u4e00-\u9fff])(?:IV|III|II|I))$")
+
+
+def classify_a_share_industry(board_name: str | None) -> AShareIndustryKind:
+    """Classify an EastMoney Chinese BOARD_NAME via normalized exact aliases.
+
+    Strips trailing Shenwan level markers (``银行Ⅱ`` → ``银行``) while avoiding
+    broad substring matching (``银行IT服务`` stays ``OTHER``, not ``BANK``;
+    ``非银金融`` / ``多元金融`` stays ``UNKNOWN``).
+    """
+    if not isinstance(board_name, str):
+        return AShareIndustryKind.UNKNOWN
+    cleaned = re.sub(r"\s+", "", board_name).strip()
+    if not cleaned:
+        return AShareIndustryKind.UNKNOWN
+    cleaned = _SHENWAN_LEVEL_SUFFIX_RE.sub("", cleaned)
+    if not cleaned:
+        return AShareIndustryKind.UNKNOWN
+    if cleaned in _ASHARE_BANK_BOARDS:
+        return AShareIndustryKind.BANK
+    if cleaned in _ASHARE_INSURER_BOARDS:
+        return AShareIndustryKind.INSURER
+    if cleaned in _ASHARE_SECURITIES_BOARDS:
+        return AShareIndustryKind.SECURITIES
+    if cleaned in _ASHARE_COMMODITY_CYCLICAL_BOARDS:
+        return AShareIndustryKind.COMMODITY_CYCLICAL
+    if cleaned in _ASHARE_AMBIGUOUS_BOARDS:
+        return AShareIndustryKind.UNKNOWN
+    return AShareIndustryKind.OTHER
+
+
+def is_a_share_financial_kind(kind: AShareIndustryKind) -> bool:
+    """True for deposit-taking banks, insurers, and licensed securities firms."""
+    return kind in (
+        AShareIndustryKind.BANK,
+        AShareIndustryKind.INSURER,
+        AShareIndustryKind.SECURITIES,
+    )
