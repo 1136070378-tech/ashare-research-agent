@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>研究跟踪 · A 股 AI 研报</title>
+  <link rel="stylesheet" href="/workspace-assets/workspace.css?v=3">
+  <link rel="stylesheet" href="/workspace-assets/design.css?v=1">
+  <link rel="stylesheet" href="/workspace-assets/research.css">
+  <script type="module" src="/workspace-assets/research.js"></script>
+</head>
+<body class="lab">
+  <header class="topbar"><div class="top-inner">
+    <a class="brand" href="/workspace"><span class="mark" aria-hidden="true"></span>A 股 AI 研报</a>
+    <div class="row"><a id="open-report" hidden>查看原报告</a><a href="/workspace" class="button secondary">返回工作台</a></div>
+  </div></header>
+  <main class="layout">
+    <section class="lab-head">
+      <div><h1>研究跟踪</h1><p>用新增证据复核旧判断。原报告和估值假设保持不变。</p></div>
+      <label>基准研报<select id="report-picker"><option value="">不关联研报 · 单独分析公告</option></select></label>
+    </section>
+    <p id="history-status" role="alert" hidden class="message"></p>
+    <nav class="modes" aria-label="研究工具">
+      <button type="button" data-panel="notices" aria-current="page">公告更新</button>
+      <button type="button" data-panel="review">预测复盘</button>
+      <button type="button" data-panel="reverse">反向估值</button>
+    </nav>
+    <div id="notices">
+      <form class="panel" id="notice-form">
+        <h2>公告中有哪些新证据？</h2>
+        <p class="muted">选择同一家公司的文字版 PDF。按公告落款日排序，核对回购、利润分配和股东会决议，提取业绩预告。最多 8 份，每份 8 MiB，合计 24 MiB。</p>
+        <div class="controls">
+          <label class="grow">公告文件<input type="file" id="pdfs" accept=".pdf,application/pdf" required multiple></label>
+          <label>证券代码（可选）<input id="code" placeholder="从首页识别" pattern="[0-9]{6}" maxLength="6" inputmode="numeric"></label>
+          <button class="button primary">解析并核对</button>
+        </div>
+        <div class="line search-line">
+          <p class="help">PDF 仅在本机解析。可选联网查询只向东方财富发送证券代码。</p>
+          <button type="button" class="textlink" id="discover">查找近期公告 ↗</button>
+        </div>
+        <div id="filings" role="status"></div>
+      </form>
+      <p role="status" class="message" hidden></p>
+      <div class="results"></div>
+    </div>
+    <div id="review" hidden>
+      <form class="panel" id="review-form">
+        <h2>当时的预测兑现了吗？</h2>
+        <p class="muted">选择同一公司次日或之后的研报，或补录已披露的年报数字。仅用基准研报中的预测，比较时点以新快照为准，未选择时截至今天。</p>
+        <div class="controls">
+          <label class="grow">后续研报<select id="later"><option value="">只使用已有记录和手工数据</option></select></label>
+          <label>原列名缺失时<select id="basis"><option value="">保留口径待核</option><option>营业总收入</option><option>营业收入</option></select></label>
+          <button class="button secondary" type="button" id="add-record">＋ 补录实际值</button>
+          <button class="button primary" id="check-forecasts">核对预测</button>
+        </div>
+        <div id="records"></div>
+        <p class="help">请仅在核实两期年报的收入列名后手动确认口径。收入按人民币元录入，EPS 和收盘价按元/股录入。价格匹配满 12 个月的同日收盘价，缺失时保留待核对状态。</p>
+      </form>
+      <p role="status" class="message" hidden></p>
+      <div class="results"></div>
+      <div class="panel model" hidden id="ai-panel">
+        <div class="line"><h3>AI 反思</h3><button class="button secondary" id="reflect">请模型分析已核对项</button></div>
+        <p class="help">可选。确认后将已核对的指标类型、年份、行号和比较数字发给工作台配置的模型，可能产生费用。不发送 PDF 或整份研报。</p>
+        <p class="message" id="ai-status" role="status" hidden></p>
+      </div>
+    </div>
+    <div id="reverse" hidden>
+      <form class="panel" id="reverse-form">
+        <h2>要支撑这个价格，公司需要做到什么？</h2>
+        <p class="muted">在原 DCF 里锁定折现率与其他经营假设，反求不同营收增速下所需的 EBITDA 利润率。留空时使用报告股价和已有情景。</p>
+        <div class="controls">
+          <label>假设股价（元/股）<input id="price" type="number" step="any" min="0.0001" max="10000000" placeholder="报告时股价"></label>
+          <label>年营收增速（%）<input id="growth" type="number" min="-50" max="100" step="any" placeholder="例如 5"></label>
+          <button class="button secondary" type="reset">恢复基准</button>
+          <button class="button primary" id="solve">反推估值</button>
+        </div>
+      </form>
+      <p role="status" class="message" hidden></p>
+      <div class="results"></div>
+    </div>
+    <footer>教学研究用途　·　常规计算不调用模型　·　离开页面前可保存本次结果</footer>
+  </main>
+  <template id="record">
+    <div class="record">
+      <label>指标口径<select name="basis"><option>营业总收入</option><option>营业收入</option><option>基本每股收益</option><option>不复权收盘价</option></select></label>
+      <label>所属年度<input name="year" type="number" min="1900" max="2200" required placeholder="2025"></label>
+      <label hidden>交易日期<input name="trade_date" type="date"></label>
+      <label>实际值（元）<input name="value" type="number" step="any" required></label>
+      <label>披露日期<input name="disclosed_at" type="date" required></label>
+      <label>数据来源<input name="source" required maxlength="200" placeholder="年报及页码"></label>
+      <button class="button secondary" type="button">移除</button>
+    </div>
+  </template>
+</body></html>

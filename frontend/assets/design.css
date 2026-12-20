@@ -90,3 +90,6 @@ input:focus-visible,textarea:focus-visible,select:focus-visible { outline:2px so
 #scenario label { display:flex;align-items:center;justify-content:space-between;font-weight:500 }
 #scenario input { width:92px;text-align:right;padding:6px }
 .options-panel .choices label:has(:checked) { color:var(--primary);background:var(--soft) }
+
+#nav-followup { --icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 2v16h16M5 12l4-5 4 3 5-7m-4 0h4v4'/%3E%3C/svg%3E") }
+@media(max-width:475px){.sidebar nav{flex-wrap:wrap}.sidebar nav button::before{display:none}.sidebar nav button{padding-inline:3px}}

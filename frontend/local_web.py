@@ -21,6 +21,7 @@ from uvicorn import Server
 
 from frontend.comparison import CompareRequest, compare
 from frontend.report_exports import install_report_exports
+from frontend.research_routes import install_research
 from finrobot.artifact.models import Artifact
 from finrobot.engine.data.interface import ProviderError
 from finrobot.engine.data.providers.eastmoney_provider import (
@@ -165,6 +166,7 @@ def _legacy_artifact() -> tuple[Artifact | None, str]:
 
 
 install_report_exports(router, _legacy_artifact)
+install_research(router, _legacy_artifact)
 
 
 @router.get("/api/local/legacy")
